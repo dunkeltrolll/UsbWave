@@ -307,7 +307,7 @@ pub fn t(lang: Lang, key: Key) -> &'static str {
             HistRxTitle => "RX Celular (ms, escala log)",
             HistTxTitle => "TX PC (ms, escala log)",
 
-            FooterText => "UsbWave v1.0 · Feito por dunkeltrolll",
+            FooterText => "UsbWave v1.1 · Feito por dunkeltrolll",
         },
 
         Lang::En => match key {
@@ -411,7 +411,7 @@ pub fn t(lang: Lang, key: Key) -> &'static str {
             HistRxTitle => "Phone RX (ms, log scale)",
             HistTxTitle => "PC TX (ms, log scale)",
 
-            FooterText => "UsbWave v1.0 · Made by dunkeltrolll",
+            FooterText => "UsbWave v1.1 · Made by dunkeltrolll",
         },
 
         Lang::Es => match key {
@@ -515,7 +515,7 @@ pub fn t(lang: Lang, key: Key) -> &'static str {
             HistRxTitle => "RX Móvil (ms, escala log)",
             HistTxTitle => "TX PC (ms, escala log)",
 
-            FooterText => "UsbWave v1.0 · Hecho por dunkeltrolll",
+            FooterText => "UsbWave v1.1 · Hecho por dunkeltrolll",
         },
 
         Lang::Fr => match key {
@@ -619,7 +619,7 @@ pub fn t(lang: Lang, key: Key) -> &'static str {
             HistRxTitle => "RX Mobile (ms, échelle log)",
             HistTxTitle => "TX PC (ms, échelle log)",
 
-            FooterText => "UsbWave v1.0 · Fait par dunkeltrolll",
+            FooterText => "UsbWave v1.1 · Fait par dunkeltrolll",
         },
 
         Lang::De => match key {
@@ -723,7 +723,7 @@ pub fn t(lang: Lang, key: Key) -> &'static str {
             HistRxTitle => "RX Handy (ms, log. Skala)",
             HistTxTitle => "TX PC (ms, log. Skala)",
 
-            FooterText => "UsbWave v1.0 · Erstellt von dunkeltrolll",
+            FooterText => "UsbWave v1.1 · Erstellt von dunkeltrolll",
         },
 
         Lang::It => match key {
@@ -827,7 +827,7 @@ pub fn t(lang: Lang, key: Key) -> &'static str {
             HistRxTitle => "RX Telefono (ms, scala log)",
             HistTxTitle => "TX PC (ms, scala log)",
 
-            FooterText => "UsbWave v1.0 · Creato da dunkeltrolll",
+            FooterText => "UsbWave v1.1 · Creato da dunkeltrolll",
         },
 
         Lang::Ru => match key {
@@ -931,7 +931,7 @@ pub fn t(lang: Lang, key: Key) -> &'static str {
             HistRxTitle => "RX Телефон (мс, лог. шкала)",
             HistTxTitle => "TX ПК (мс, лог. шкала)",
 
-            FooterText => "UsbWave v1.0 · Автор: dunkeltrolll",
+            FooterText => "UsbWave v1.1 · Автор: dunkeltrolll",
         },
 
         Lang::ZhCn => match key {
@@ -1035,7 +1035,7 @@ pub fn t(lang: Lang, key: Key) -> &'static str {
             HistRxTitle => "手机 RX (ms，对数刻度)",
             HistTxTitle => "电脑 TX (ms，对数刻度)",
 
-            FooterText => "UsbWave v1.0 · 作者 dunkeltrolll",
+            FooterText => "UsbWave v1.1 · 作者 dunkeltrolll",
         },
 
         Lang::Ja => match key {
@@ -1139,7 +1139,7 @@ pub fn t(lang: Lang, key: Key) -> &'static str {
             HistRxTitle => "端末 RX (ms・対数スケール)",
             HistTxTitle => "PC TX (ms・対数スケール)",
 
-            FooterText => "UsbWave v1.0 · 制作 dunkeltrolll",
+            FooterText => "UsbWave v1.1 · 制作 dunkeltrolll",
         },
 
         Lang::Ko => match key {
@@ -1243,7 +1243,7 @@ pub fn t(lang: Lang, key: Key) -> &'static str {
             HistRxTitle => "기기 RX (ms, 로그 스케일)",
             HistTxTitle => "PC TX (ms, 로그 스케일)",
 
-            FooterText => "UsbWave v1.0 · 제작 dunkeltrolll",
+            FooterText => "UsbWave v1.1 · 제작 dunkeltrolll",
         },
     }
 }

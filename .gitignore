@@ -24,6 +24,11 @@ local.properties
 *.p12
 *.pem
 
+# Installer output & downloaded platform-tools
+dist/
+installer/Output/
+platform-tools/
+
 # Windows binaries, logs & dumps
 *.exe
 *.pdb

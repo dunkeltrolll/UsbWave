@@ -92,6 +92,7 @@ pub fn find_apk() -> Option<PathBuf> {
     let mut candidates = Vec::new();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("UsbWave.apk"));
             candidates.push(dir.join("audioshare-usb.apk"));
             candidates.push(dir.join("app-debug.apk"));
             candidates.push(dir.join("app-release.apk"));
@@ -121,6 +122,7 @@ pub fn find_apk() -> Option<PathBuf> {
         }
     }
     if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("UsbWave.apk"));
         candidates.push(cwd.join("audioshare-usb.apk"));
         candidates.push(cwd.join("app-debug.apk"));
         candidates.push(
