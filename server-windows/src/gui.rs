@@ -12,6 +12,7 @@ use crate::audio::AudioCaptureHandle;
 use crate::config::{AppConfig, TransportMode};
 use crate::diag_log;
 use crate::fonts;
+use crate::guide_scene::{self, GuideAnimState, GuideState};
 use crate::i18n::{self, Key, Lang};
 use crate::net_adapter;
 use crate::network::NetworkServerHandle;
@@ -19,9 +20,8 @@ use crate::protocol::{MAX_TARGET_BUFFER_MS, MIN_TARGET_BUFFER_MS};
 use crate::ring_queue::PacketQueue;
 use crate::stats::SharedStats;
 use crate::ui_style::{
-    self, BannerKind, GuideStepStatus, StepDotState, ACCENT_PURPLE, ACCENT_PURPLE_HOVER,
-    AMBER_TEXT, BG_CARD, BG_CONTROL, BORDER_CARD, BORDER_CONTROL, GREEN_BTN, RED_BTN, TEXT_MUTED,
-    TEXT_PRIMARY, TEXT_SECONDARY,
+    self, BannerKind, StepDotState, ACCENT_PURPLE, ACCENT_PURPLE_HOVER, BG_CARD, BG_CONTROL,
+    BORDER_CARD, BORDER_CONTROL, GREEN_BTN, RED_BTN, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,15 +84,6 @@ struct SharedUiState {
     app_enabled_adapter: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum GuideState {
-    NoDevice,
-    Unauthorized,
-    NoTethering,
-    Bluetooth,
-    Ready,
-}
-
 fn log_flow(msg: &str) {
     diag_log::log_flow_async(msg.to_string());
 }
@@ -127,6 +118,7 @@ pub struct AudioShareApp {
     device_was_absent: bool,
     guide_skipped: bool,
     guide_force_open: bool,
+    guide_anim: GuideAnimState,
     avatar_tex: Option<egui::TextureHandle>,
     ia_bar_history: VecDeque<f32>,
     last_bar_sample: Instant,
@@ -279,6 +271,7 @@ impl AudioShareApp {
             device_was_absent: false,
             guide_skipped: false,
             guide_force_open: false,
+            guide_anim: GuideAnimState::new(GuideState::NoDevice),
             avatar_tex,
             ia_bar_history,
             last_bar_sample: Instant::now(),
@@ -972,6 +965,7 @@ impl AudioShareApp {
         ui: &mut egui::Ui,
         guide_state: GuideState,
         adb_missing: bool,
+        ready_device: Option<AdbDevice>,
     ) {
         let lang = self.lang;
 
@@ -983,169 +977,96 @@ impl AudioShareApp {
             ui_style::banner(ui, BannerKind::Warning, warn);
         }
 
-        let (hero_accent, title_key, sub_key) = match guide_state {
-            GuideState::NoDevice => (
-                ACCENT_PURPLE,
-                Key::GuideNoDeviceTitle,
-                Key::GuideNoDeviceSub,
-            ),
-            GuideState::Unauthorized => (
-                AMBER_TEXT,
-                Key::GuideUnauthTitle,
-                Key::GuideUnauthSub,
-            ),
-            GuideState::NoTethering => (
-                ACCENT_PURPLE,
-                Key::GuideNoTetherTitle,
-                Key::GuideNoTetherSub,
-            ),
-            GuideState::Bluetooth => (
-                AMBER_TEXT,
-                Key::GuideBtTitle,
-                Key::GuideBtSub,
-            ),
-            GuideState::Ready => (
-                ui_style::GREEN_DOT,
-                Key::GuideNoDeviceTitle,
-                Key::GuideNoDeviceSub,
-            ),
-        };
-
-        let (s1, s2, s3, s4) = match guide_state {
-            GuideState::NoDevice => (
-                GuideStepStatus::Current,
-                GuideStepStatus::Pending,
-                GuideStepStatus::Pending,
-                GuideStepStatus::Pending,
-            ),
-            GuideState::Unauthorized => (
-                GuideStepStatus::Done,
-                GuideStepStatus::Current,
-                GuideStepStatus::Pending,
-                GuideStepStatus::Pending,
-            ),
-            GuideState::NoTethering => (
-                GuideStepStatus::Done,
-                GuideStepStatus::Done,
-                GuideStepStatus::Current,
-                GuideStepStatus::Pending,
-            ),
-            GuideState::Bluetooth => (
-                GuideStepStatus::Done,
-                GuideStepStatus::Done,
-                GuideStepStatus::Done,
-                GuideStepStatus::Current,
-            ),
-            GuideState::Ready => (
-                GuideStepStatus::Done,
-                GuideStepStatus::Done,
-                GuideStepStatus::Done,
-                GuideStepStatus::Done,
-            ),
-        };
-
-        // Scrollable body so even verbose languages (German, Russian) never clip at 480 px
+        // Scrollable body so even verbose languages (DE, RU, JA) never clip at 480 px
         let footer_reserve = 30.0;
         let max_scroll_h = (ui.available_height() - footer_reserve).max(200.0);
         egui::ScrollArea::vertical()
             .max_height(max_scroll_h)
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(6.0);
-                    ui_style::draw_usb_hero_icon(ui, hero_accent);
-                    ui.add_space(8.0);
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(i18n::t(lang, title_key))
-                                .size(19.0)
-                                .strong()
-                                .color(TEXT_PRIMARY),
-                        )
-                        .wrap(),
-                    );
-                    ui.add_space(3.0);
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(i18n::t(lang, sub_key))
-                                .size(12.5)
-                                .color(TEXT_SECONDARY),
-                        )
-                        .wrap(),
-                    );
-                });
+                ui.add_space(4.0);
+
+                // 1. Vector connection scene (Monitor with UsbWave wave <-> Thin USB cable <-> Phone)
+                guide_scene::draw_connection_scene(ui, guide_state, &self.guide_anim);
+
+                ui.add_space(6.0);
+
+                // 2. Horizontal 4-node stepper with wrapped localized labels
+                guide_scene::draw_horizontal_stepper(ui, lang, guide_state, &self.guide_anim);
 
                 ui.add_space(12.0);
 
-                let why_prefix = i18n::t(lang, Key::WhyPrefix);
-                ui_style::guide_step_card(
-                    ui,
-                    1,
-                    s1,
-                    i18n::t(lang, Key::Step1Title),
-                    i18n::t(lang, Key::Step1Desc),
-                    why_prefix,
-                    i18n::t(lang, Key::Step1Why),
-                );
-                ui.add_space(6.0);
-                ui_style::guide_step_card(
-                    ui,
-                    2,
-                    s2,
-                    i18n::t(lang, Key::Step2Title),
-                    i18n::t(lang, Key::Step2Desc),
-                    why_prefix,
-                    i18n::t(lang, Key::Step2Why),
-                );
-                ui.add_space(6.0);
-                ui_style::guide_step_card(
-                    ui,
-                    3,
-                    s3,
-                    i18n::t(lang, Key::Step3Title),
-                    i18n::t(lang, Key::Step3Desc),
-                    why_prefix,
-                    i18n::t(lang, Key::Step3Why),
-                );
-                ui.add_space(6.0);
-                ui_style::guide_step_card(
-                    ui,
-                    4,
-                    s4,
-                    i18n::t(lang, Key::Step4Title),
-                    i18n::t(lang, Key::Step4Desc),
-                    why_prefix,
-                    i18n::t(lang, Key::Step4Why),
-                );
+                // 3. Single active step detail panel (title, instruction, purple (i) + "Por quê:")
+                guide_scene::draw_step_detail_panel(ui, lang, guide_state, &self.guide_anim);
 
-                ui.add_space(12.0);
+                ui.add_space(14.0);
 
-                // Big purple pill button: "Verificar novamente"
-                let btn_w = ui.available_width();
-                let btn_h = 42.0;
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(btn_w, btn_h), Sense::click());
-                let fill = if resp.hovered() {
-                    ACCENT_PURPLE_HOVER
-                } else {
-                    ACCENT_PURPLE
-                };
-                let p = ui.painter();
-                p.rect_filled(rect, Rounding::same(21.0), fill);
-                p.text(
-                    rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    i18n::t(lang, Key::BtnRecheck),
-                    egui::FontId::proportional(14.5),
-                    Color32::WHITE,
-                );
-                if resp.clicked() {
-                    self.trigger_immediate_recheck();
+                // 4. Stacked action area for narrow 480 px window:
+                //    - Ready + !auto_connect => full-width purple "Conectar" button
+                //    - Not ready => full-width purple "Verificar novamente" button
+                let show_connect_btn = guide_state == GuideState::Ready
+                    && (!self.config.auto_connect || self.shot_state_override.is_some());
+
+                if show_connect_btn {
+                    let btn_w = ui.available_width();
+                    let btn_h = 42.0;
+                    let (rect, resp) =
+                        ui.allocate_exact_size(Vec2::new(btn_w, btn_h), Sense::click());
+                    let fill = if resp.hovered() {
+                        ACCENT_PURPLE_HOVER
+                    } else {
+                        ACCENT_PURPLE
+                    };
+                    let p = ui.painter();
+                    p.rect_filled(rect, Rounding::same(9.0), fill);
+                    p.text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        i18n::t(lang, Key::BtnConnect),
+                        egui::FontId::proportional(14.5),
+                        Color32::WHITE,
+                    );
+                    if resp.clicked() {
+                        if let Some(dev) = ready_device {
+                            let pref = self.config.transport_mode;
+                            self.connect_device(dev.serial, pref);
+                        } else {
+                            self.guide_skipped = true;
+                            self.guide_force_open = false;
+                        }
+                    }
+                } else if guide_state != GuideState::Ready {
+                    let btn_w = ui.available_width();
+                    let btn_h = 42.0;
+                    let (rect, resp) =
+                        ui.allocate_exact_size(Vec2::new(btn_w, btn_h), Sense::click());
+                    let fill = if resp.hovered() {
+                        ACCENT_PURPLE_HOVER
+                    } else {
+                        ACCENT_PURPLE
+                    };
+                    let p = ui.painter();
+                    p.rect_filled(rect, Rounding::same(9.0), fill);
+                    p.text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        i18n::t(lang, Key::BtnRecheck),
+                        egui::FontId::proportional(14.5),
+                        Color32::WHITE,
+                    );
+                    if resp.clicked() {
+                        self.trigger_immediate_recheck();
+                    }
                 }
 
-                ui.add_space(8.0);
+                ui.add_space(10.0);
 
                 // Auto-connect checkbox (existing config option)
-                let mut auto = self.config.auto_connect;
+                let mut auto = if self.shot_state_override.as_deref() == Some("ready") {
+                    false
+                } else {
+                    self.config.auto_connect
+                };
                 if ui_style::purple_checkbox(
                     ui,
                     &mut auto,
@@ -1157,7 +1078,7 @@ impl AudioShareApp {
 
                 ui.add_space(6.0);
 
-                // Small "Pular guia" link centered
+                // Centered "Pular guia" link
                 ui.vertical_centered(|ui| {
                     let skip = ui.add(
                         egui::Label::new(
@@ -1188,10 +1109,6 @@ impl eframe::App for AudioShareApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.stats.gui_repaint_active.store(true, Ordering::Relaxed);
         self.tick_state_machine();
-
-        // Limit GUI repaint to ~30 fps when streaming and ~6 fps when idle
-        let is_active = self.stats.client_connected.load(Ordering::Relaxed);
-        ctx.request_repaint_after(Duration::from_millis(if is_active { 33 } else { 150 }));
 
         // Optional automated 1:1 OpenGL screenshot capture when USBWAVE_SCREENSHOT env var is set
         if let Some(ref path) = self.screenshot_path.clone() {
@@ -1261,13 +1178,12 @@ impl eframe::App for AudioShareApp {
                 "unauthorized" => GuideState::Unauthorized,
                 "no_tether" => GuideState::NoTethering,
                 "bluetooth" => GuideState::Bluetooth,
+                "ready" => GuideState::Ready,
                 "main" => GuideState::Ready,
                 _ => GuideState::NoDevice,
             }
         } else if ready_device.is_none() {
-            if devices.iter().any(|d| d.state == "unauthorized") {
-                GuideState::Unauthorized
-            } else if any_device.is_some() {
+            if any_device.is_some() {
                 GuideState::Unauthorized
             } else {
                 GuideState::NoDevice
@@ -1280,9 +1196,19 @@ impl eframe::App for AudioShareApp {
             GuideState::Ready
         };
 
-        // Auto-advance to main screen as soon as everything is ready
-        if guide_state == GuideState::Ready && !self.guide_force_open {
-            self.guide_skipped = false;
+        self.guide_anim.update_state(guide_state);
+
+        // If auto-connect is enabled and everything is ready, connect automatically
+        if guide_state == GuideState::Ready
+            && self.config.auto_connect
+            && !user_wants_connected
+            && !connected
+            && self.shot_state_override.is_none()
+        {
+            if let Some(ref dev) = ready_device {
+                let pref = self.config.transport_mode;
+                self.connect_device(dev.serial.clone(), pref);
+            }
         }
 
         let showing_guide = if let Some(ref ov) = self.shot_state_override {
@@ -1290,8 +1216,24 @@ impl eframe::App for AudioShareApp {
         } else if self.guide_force_open {
             true
         } else {
-            !user_wants_connected && !connected && !self.guide_skipped && guide_state != GuideState::Ready
+            !user_wants_connected && !connected && !self.guide_skipped
         };
+
+        // Strict performance repaint policy:
+        // - Guide screen + focused + active animation => ~30 fps (33 ms)
+        // - Main screen during streaming => minimal repaint (~8 fps / 120 ms), zero animations
+        // - Idle / unfocused => 250 ms
+        let focused = ctx.input(|i| i.focused);
+        let repaint_ms = if showing_guide
+            && self.guide_anim.needs_continuous_repaint(guide_state, focused)
+        {
+            33
+        } else if connected {
+            120
+        } else {
+            250
+        };
+        ctx.request_repaint_after(Duration::from_millis(repaint_ms));
 
         let lang = self.lang;
         let device_short_name = any_device
@@ -1318,7 +1260,7 @@ impl eframe::App for AudioShareApp {
                 self.render_header(ctx, ui, showing_guide);
 
                 if showing_guide {
-                    self.render_guide_view(ui, guide_state, adb_path.is_none());
+                    self.render_guide_view(ui, guide_state, adb_path.is_none(), ready_device);
                     self.render_footer(ctx, ui);
                     return;
                 }

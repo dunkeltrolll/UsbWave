@@ -6,6 +6,7 @@ mod config;
 mod diag_log;
 mod fonts;
 mod gui;
+mod guide_scene;
 mod i18n;
 mod net_adapter;
 mod network;
