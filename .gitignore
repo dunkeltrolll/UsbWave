@@ -1,0 +1,39 @@
+# Rust
+target/
+server-windows/target/
+
+# Android / Gradle / CMake
+build/
+.gradle/
+.cxx/
+client-android/.gradle/
+client-android/build/
+client-android/app/build/
+client-android/app/.cxx/
+local.properties
+*.apk
+*.aab
+*.iml
+
+# Keep Gradle wrapper jar
+!client-android/gradle/wrapper/gradle-wrapper.jar
+
+# Keystores & secrets
+*.jks
+*.keystore
+*.p12
+*.pem
+
+# Windows binaries, logs & dumps
+*.exe
+*.pdb
+*.log
+crash.txt
+output.txt
+erros.txt
+
+# IDEs & OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
