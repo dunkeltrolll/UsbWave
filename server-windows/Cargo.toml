@@ -1,0 +1,28 @@
+[package]
+name = "usbwave"
+version = "1.0.0"
+edition = "2021"
+description = "UsbWave - Ultra-low latency Windows-to-Android USB audio streamer"
+
+[dependencies]
+eframe = "0.29"
+image = { version = "0.25", default-features = false, features = ["png"] }
+wasapi = "0.16"
+rubato = "0.16"
+socket2 = "0.5"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Media",
+    "Win32_System_Threading",
+] }
+
+[build-dependencies]
+winres = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
