@@ -1,26 +1,27 @@
 use std::collections::VecDeque;
-use std::fs::{self, OpenOptions};
-use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, Pos2, Rounding, Sense, Stroke, Vec2};
 
-use crate::adb::{self, AdbDevice, AudioRouteInfo};
+use crate::adb::{self, AdbDevice, AudioRouteInfo, AudioRouteKind};
 use crate::audio::AudioCaptureHandle;
 use crate::config::{AppConfig, TransportMode};
 use crate::diag_log;
+use crate::fonts;
+use crate::i18n::{self, Key, Lang};
 use crate::net_adapter;
 use crate::network::NetworkServerHandle;
 use crate::protocol::{MAX_TARGET_BUFFER_MS, MIN_TARGET_BUFFER_MS};
 use crate::ring_queue::PacketQueue;
 use crate::stats::SharedStats;
 use crate::ui_style::{
-    self, BannerKind, StepDotState, ACCENT_PURPLE, BG_CARD, BG_CONTROL, BORDER_CARD,
-    BORDER_CONTROL, GREEN_BTN, RED_BTN, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
+    self, BannerKind, GuideStepStatus, StepDotState, ACCENT_PURPLE, ACCENT_PURPLE_HOVER,
+    AMBER_TEXT, BG_CARD, BG_CONTROL, BORDER_CARD, BORDER_CONTROL, GREEN_BTN, RED_BTN, TEXT_MUTED,
+    TEXT_PRIMARY, TEXT_SECONDARY,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,16 +46,16 @@ struct StepStatuses {
     connection_state: StepDotState,
 }
 
-impl Default for StepStatuses {
-    fn default() -> Self {
+impl StepStatuses {
+    fn idle(lang: Lang) -> Self {
         Self {
-            adapter: "Aguardando".to_string(),
+            adapter: i18n::t(lang, Key::StatusWaiting).to_string(),
             adapter_state: StepDotState::Idle,
             ip: "--".to_string(),
             ip_state: StepDotState::Idle,
             service: "--".to_string(),
             service_state: StepDotState::Idle,
-            connection: "Desconectado".to_string(),
+            connection: i18n::t(lang, Key::StatusDisconnected).to_string(),
             connection_state: StepDotState::Idle,
         }
     }
@@ -67,6 +68,7 @@ struct PendingEngineStart {
 }
 
 struct SharedUiState {
+    lang: Lang,
     adb_path: Option<PathBuf>,
     devices: Vec<AdbDevice>,
     audio_route: AudioRouteInfo,
@@ -82,36 +84,98 @@ struct SharedUiState {
     app_enabled_adapter: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GuideState {
+    NoDevice,
+    Unauthorized,
+    NoTethering,
+    Bluetooth,
+    Ready,
+}
+
 fn log_flow(msg: &str) {
     diag_log::log_flow_async(msg.to_string());
 }
 
+fn route_display_label(lang: Lang, route: &AudioRouteInfo) -> String {
+    match route.kind {
+        AudioRouteKind::Speaker => i18n::t(lang, Key::RouteSpeaker).to_string(),
+        AudioRouteKind::Wired => i18n::t(lang, Key::RouteWired).to_string(),
+        AudioRouteKind::UsbHeadset => i18n::t(lang, Key::RouteUsbHeadset).to_string(),
+        AudioRouteKind::Bluetooth => i18n::t(lang, Key::RouteBluetooth).to_string(),
+        AudioRouteKind::Unknown => {
+            if route.raw_label.is_empty() {
+                i18n::t(lang, Key::RouteUnknown).to_string()
+            } else {
+                route.raw_label.clone()
+            }
+        }
+    }
+}
+
 pub struct AudioShareApp {
     config: AppConfig,
+    lang: Lang,
+    font_warning: Option<String>,
     stats: Arc<SharedStats>,
     queue: Arc<PacketQueue>,
     ui_state: Arc<Mutex<SharedUiState>>,
+    recheck_signal: Arc<(Mutex<bool>, Condvar)>,
     network_handle: Option<NetworkServerHandle>,
     audio_handle: Option<AudioCaptureHandle>,
     orchestrator_in_flight: Arc<Mutex<bool>>,
     device_was_absent: bool,
+    guide_skipped: bool,
+    guide_force_open: bool,
     avatar_tex: Option<egui::TextureHandle>,
     ia_bar_history: VecDeque<f32>,
     last_bar_sample: Instant,
     screenshot_path: Option<String>,
+    shot_state_override: Option<String>,
     screenshot_frame: u32,
     screenshot_requested: bool,
 }
 
 impl AudioShareApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let config = AppConfig::load();
+        let mut config = AppConfig::load();
+
+        // Determine initial language: QA override -> saved config -> Windows locale -> English
+        let shot_lang = std::env::var("USBWAVE_SHOT_LANG")
+            .ok()
+            .and_then(|s| Lang::from_code(&s));
+        let initial_lang = if let Some(l) = shot_lang {
+            l
+        } else if let Some(saved) = config.language {
+            saved
+        } else {
+            let detected = Lang::detect_windows_locale();
+            config.language = Some(detected);
+            config.save();
+            detected
+        };
+
+        let (lang, font_warning) = match fonts::apply_fonts_for_lang(&cc.egui_ctx, initial_lang) {
+            Ok(()) => (initial_lang, None),
+            Err(missing) => {
+                let _ = fonts::apply_fonts_for_lang(&cc.egui_ctx, Lang::En);
+                (
+                    Lang::En,
+                    Some(format!(
+                        "{} ({missing})",
+                        i18n::t(Lang::En, Key::BannerFontFallback)
+                    )),
+                )
+            }
+        };
+
         let stats = Arc::new(SharedStats::new(config.target_buffer_ms, config.auto_adapt));
         let queue = Arc::new(PacketQueue::new(12));
         let adb_path = adb::find_adb();
         let avatar_tex = ui_style::load_circular_avatar(&cc.egui_ctx);
 
         let ui_state = Arc::new(Mutex::new(SharedUiState {
+            lang,
             adb_path: adb_path.clone(),
             devices: Vec::new(),
             audio_route: AudioRouteInfo::default(),
@@ -122,14 +186,18 @@ impl AudioShareApp {
             active_ip: None,
             fallback_notice: None,
             user_wants_connected: false,
-            steps: StepStatuses::default(),
+            steps: StepStatuses::idle(lang),
             pending_engine: None,
             app_enabled_adapter: None,
         }));
 
+        let recheck_signal = Arc::new((Mutex::new(false), Condvar::new()));
+
         // Background poller on LOW-PRIORITY thread: ADB devices, audio route, and live USB Tethering IP
+        // Runs every 2 s when idle/guide, every 4 s when streaming, and wakes immediately on "Verificar novamente".
         let poll_state = ui_state.clone();
         let poll_stats = stats.clone();
+        let poll_signal = recheck_signal.clone();
         let ctx = cc.egui_ctx.clone();
         thread::Builder::new()
             .name("adb-poller".to_string())
@@ -138,8 +206,7 @@ impl AudioShareApp {
                 let mut tick: u32 = 0;
                 loop {
                     let streaming = poll_stats.client_connected.load(Ordering::Relaxed);
-                    // While streaming, poll every 4s instead of 1.5s to minimize adb child-process overhead
-                    let sleep_ms = if streaming { 4000 } else { 1500 };
+                    let sleep_ms = if streaming { 4000 } else { 2000 };
 
                     let current_adb = {
                         let mut st = poll_state.lock().unwrap();
@@ -154,7 +221,6 @@ impl AudioShareApp {
                         if let Ok(devs) = adb::list_devices(&path) {
                             let ready_serial =
                                 devs.iter().find(|d| d.is_ready()).map(|d| d.serial.clone());
-                            // Only run heavier `dumpsys audio` every other tick while streaming (~8s)
                             let run_heavy = !streaming || (tick % 2 == 0);
                             let route = if run_heavy {
                                 ready_serial
@@ -171,6 +237,8 @@ impl AudioShareApp {
                             st.devices = devs;
                             if let Some(r) = route {
                                 st.audio_route = r;
+                            } else if ready_serial.is_none() {
+                                st.audio_route = AudioRouteInfo::default();
                             }
                             st.detected_tether_ip = tether_ip;
                         }
@@ -178,7 +246,16 @@ impl AudioShareApp {
                     }
                     tick = tick.wrapping_add(1);
                     ctx.request_repaint();
-                    thread::sleep(Duration::from_millis(sleep_ms));
+
+                    let (lock, cvar) = &*poll_signal;
+                    let mut triggered = lock.lock().unwrap();
+                    if !*triggered {
+                        let res = cvar
+                            .wait_timeout(triggered, Duration::from_millis(sleep_ms))
+                            .unwrap();
+                        triggered = res.0;
+                    }
+                    *triggered = false;
                 }
             })
             .ok();
@@ -190,19 +267,59 @@ impl AudioShareApp {
 
         Self {
             config,
+            lang,
+            font_warning,
             stats,
             queue,
             ui_state,
+            recheck_signal,
             network_handle: None,
             audio_handle: None,
             orchestrator_in_flight: Arc::new(Mutex::new(false)),
             device_was_absent: false,
+            guide_skipped: false,
+            guide_force_open: false,
             avatar_tex,
             ia_bar_history,
             last_bar_sample: Instant::now(),
             screenshot_path: std::env::var("USBWAVE_SCREENSHOT").ok(),
+            shot_state_override: std::env::var("USBWAVE_SHOT_STATE").ok(),
             screenshot_frame: 0,
             screenshot_requested: false,
+        }
+    }
+
+    fn set_language(&mut self, ctx: &egui::Context, new_lang: Lang) {
+        match fonts::apply_fonts_for_lang(ctx, new_lang) {
+            Ok(()) => {
+                self.lang = new_lang;
+                self.font_warning = None;
+                self.config.language = Some(new_lang);
+                self.config.save();
+            }
+            Err(missing) => {
+                let _ = fonts::apply_fonts_for_lang(ctx, Lang::En);
+                self.lang = Lang::En;
+                self.font_warning = Some(format!(
+                    "{} ({missing})",
+                    i18n::t(Lang::En, Key::BannerFontFallback)
+                ));
+                self.config.language = Some(Lang::En);
+                self.config.save();
+            }
+        }
+        let mut st = self.ui_state.lock().unwrap();
+        st.lang = self.lang;
+        if !st.user_wants_connected {
+            st.steps = StepStatuses::idle(self.lang);
+        }
+    }
+
+    fn trigger_immediate_recheck(&self) {
+        let (lock, cvar) = &*self.recheck_signal;
+        if let Ok(mut guard) = lock.lock() {
+            *guard = true;
+            cvar.notify_one();
         }
     }
 
@@ -221,7 +338,7 @@ impl AudioShareApp {
                 NetworkServerHandle::start(self.config.port, self.queue.clone(), self.stats.clone())?
             }
             TransportMode::UsbTethering => {
-                let ip = tether_ip.ok_or_else(|| "IP USB Tethering não detectado".to_string())?;
+                let ip = tether_ip.ok_or_else(|| "USB Tethering IP not detected".to_string())?;
                 NetworkServerHandle::start_tether_client(
                     ip,
                     self.config.port,
@@ -230,7 +347,7 @@ impl AudioShareApp {
                 )?
             }
             TransportMode::UsbTetheringUdp => {
-                let ip = tether_ip.ok_or_else(|| "IP USB Tethering não detectado".to_string())?;
+                let ip = tether_ip.ok_or_else(|| "USB Tethering IP not detected".to_string())?;
                 NetworkServerHandle::start_tether_udp(
                     ip,
                     self.config.port,
@@ -277,19 +394,21 @@ impl AudioShareApp {
     }
 
     fn connect_device(&mut self, serial: String, preferred_mode: TransportMode) {
+        let lang = self.lang;
         let adb_path = {
             let st = self.ui_state.lock().unwrap();
             st.adb_path.clone()
         };
         let Some(adb_path) = adb_path else {
             let mut st = self.ui_state.lock().unwrap();
-            st.phase = ConnectionPhase::Error("adb.exe não encontrado.".to_string());
+            st.phase = ConnectionPhase::Error(i18n::t(lang, Key::BannerAdbMissing).to_string());
             return;
         };
 
         self.config.last_device_serial = Some(serial.clone());
         self.config.save();
         self.device_was_absent = false;
+        self.guide_force_open = false;
 
         {
             let mut st = self.ui_state.lock().unwrap();
@@ -299,15 +418,15 @@ impl AudioShareApp {
             st.active_ip = None;
             st.fallback_notice = None;
             st.pending_engine = None;
-            st.phase = ConnectionPhase::Preparing("Iniciando fluxo automático...".to_string());
+            st.phase = ConnectionPhase::Preparing(i18n::t(lang, Key::StatusPreparing).to_string());
             st.steps = StepStatuses {
-                adapter: "Verificando adaptador RNDIS/NCM...".to_string(),
+                adapter: i18n::t(lang, Key::StatusCheckingAdapter).to_string(),
                 adapter_state: StepDotState::Active,
-                ip: "Aguardando...".to_string(),
+                ip: i18n::t(lang, Key::StatusWaiting).to_string(),
                 ip_state: StepDotState::Idle,
-                service: "Aguardando...".to_string(),
+                service: i18n::t(lang, Key::StatusWaiting).to_string(),
                 service_state: StepDotState::Idle,
-                connection: "Preparando...".to_string(),
+                connection: i18n::t(lang, Key::StatusPreparing).to_string(),
                 connection_state: StepDotState::Idle,
             };
         }
@@ -337,6 +456,7 @@ impl AudioShareApp {
             .name("auto-tether-orchestrator".to_string())
             .spawn(move || {
                 diag_log::set_current_thread_low_priority();
+                let lang = ui_state.lock().unwrap().lang;
                 log_flow(&format!(
                     "=== AUTO CONNECT START (serial={serial} preferred={preferred_mode:?} port={port}) ==="
                 ));
@@ -348,7 +468,7 @@ impl AudioShareApp {
                 if preferred_mode == TransportMode::AdbReverse {
                     {
                         let mut st = ui_state.lock().unwrap();
-                        st.steps.adapter = "Ignorado (modo ADB)".to_string();
+                        st.steps.adapter = i18n::t(lang, Key::StatusAdapterIgnored).to_string();
                         st.steps.adapter_state = StepDotState::Ok;
                         st.steps.ip = "127.0.0.1 (adb reverse)".to_string();
                         st.steps.ip_state = StepDotState::Ok;
@@ -366,10 +486,12 @@ impl AudioShareApp {
                         if a.is_disabled() {
                             {
                                 let mut st = ui_state.lock().unwrap();
-                                st.steps.adapter = format!("Ativando '{}'...", a.name);
+                                st.steps.adapter =
+                                    format!("{} ({})", i18n::t(lang, Key::StatusEnablingAdapter), a.name);
                                 st.steps.adapter_state = StepDotState::Active;
                                 st.phase = ConnectionPhase::Preparing(format!(
-                                    "Ativando adaptador USB '{}'...",
+                                    "{} ({})",
+                                    i18n::t(lang, Key::StatusEnablingAdapter),
                                     a.name
                                 ));
                             }
@@ -378,13 +500,13 @@ impl AudioShareApp {
                                     log_flow(&format!("[STEP 1] Adaptador ativado: {msg}"));
                                     let mut st = ui_state.lock().unwrap();
                                     st.app_enabled_adapter = Some(a.name.clone());
-                                    st.steps.adapter = format!("OK ({} ativado)", a.name);
+                                    st.steps.adapter = format!("OK ({})", a.name);
                                     st.steps.adapter_state = StepDotState::Ok;
                                 }
                                 Err(err) => {
                                     log_flow(&format!("[STEP 1] Falha ao ativar adaptador: {err}"));
                                     let mut st = ui_state.lock().unwrap();
-                                    st.steps.adapter = format!("Falha ao ativar ({})", a.name);
+                                    st.steps.adapter = format!("Error ({})", a.name);
                                     st.steps.adapter_state = StepDotState::Error;
                                 }
                             }
@@ -399,10 +521,10 @@ impl AudioShareApp {
                         log_flow("[STEP 1] Adaptador RNDIS/NCM não encontrado. Tentando ligar Ancoragem USB via ADB...");
                         {
                             let mut st = ui_state.lock().unwrap();
-                            st.steps.adapter = "Tentando ligar Ancoragem USB via ADB...".to_string();
+                            st.steps.adapter = i18n::t(lang, Key::StatusTryAdbTether).to_string();
                             st.steps.adapter_state = StepDotState::Active;
                             st.phase = ConnectionPhase::Preparing(
-                                "Tentando ativar Ancoragem USB via ADB...".to_string(),
+                                i18n::t(lang, Key::StatusTryAdbTether).to_string(),
                             );
                         }
 
@@ -419,10 +541,10 @@ impl AudioShareApp {
                         {
                             let mut st = ui_state.lock().unwrap();
                             st.steps.adapter =
-                                "Ative a Ancoragem USB no celular (aguardando 10s)...".to_string();
+                                i18n::t(lang, Key::StatusEnableTetherPhone).to_string();
                             st.steps.adapter_state = StepDotState::Active;
                             st.phase = ConnectionPhase::Preparing(
-                                "Ative a Ancoragem USB no celular...".to_string(),
+                                i18n::t(lang, Key::StatusEnableTetherPhone).to_string(),
                             );
                         }
 
@@ -474,7 +596,7 @@ impl AudioShareApp {
                         if let Some(ref a) = adapter {
                             st.steps.adapter = format!("OK ({} - {})", a.name, a.status);
                         } else {
-                            st.steps.adapter = "OK (interface USB ativa)".to_string();
+                            st.steps.adapter = "OK (USB)".to_string();
                         }
                         st.steps.adapter_state = StepDotState::Ok;
                         st.steps.ip = format!("OK ({ip})");
@@ -483,12 +605,10 @@ impl AudioShareApp {
                     } else {
                         log_flow("[STEP 4/FALLBACK] Ancoragem USB indisponível após 10s -> fallback para ADB Reverse+TCP.");
                         chosen_mode = TransportMode::AdbReverse;
-                        fallback_msg = Some(
-                            "Ancoragem USB indisponível após 10 s — conectado via ADB Reverse+TCP."
-                                .to_string(),
-                        );
+                        fallback_msg = Some(i18n::t(lang, Key::BannerFallbackNotice).to_string());
                         let mut st = ui_state.lock().unwrap();
-                        st.steps.adapter = "Indisponível (fallback ADB)".to_string();
+                        st.steps.adapter =
+                            i18n::t(lang, Key::StatusAdapterUnavailable).to_string();
                         st.steps.adapter_state = StepDotState::Active;
                         st.steps.ip = "127.0.0.1 (adb reverse)".to_string();
                         st.steps.ip_state = StepDotState::Ok;
@@ -514,10 +634,11 @@ impl AudioShareApp {
                     }
                     {
                         let mut st = ui_state.lock().unwrap();
-                        st.steps.service = "Verificando APK / iniciando serviço...".to_string();
+                        st.steps.service = i18n::t(lang, Key::StatusStartingService).to_string();
                         st.steps.service_state = StepDotState::Active;
                         st.phase = ConnectionPhase::Preparing(format!(
-                            "Iniciando serviço Android ({mode_label})..."
+                            "{} ({mode_label})",
+                            i18n::t(lang, Key::StatusStartingService)
                         ));
                     }
                     adb::install_apk_if_needed(&adb_path, &serial)?;
@@ -540,7 +661,8 @@ impl AudioShareApp {
                                 st.fallback_notice = fallback_msg;
                                 st.steps.service = format!("OK ({mode_label})");
                                 st.steps.service_state = StepDotState::Ok;
-                                st.steps.connection = "Aguardando telemetria...".to_string();
+                                st.steps.connection =
+                                    i18n::t(lang, Key::StatusWaitingTelemetry).to_string();
                                 st.steps.connection_state = StepDotState::Active;
                                 st.phase = ConnectionPhase::WaitingForPhone;
                                 st.pending_engine = Some(PendingEngineStart {
@@ -550,9 +672,9 @@ impl AudioShareApp {
                             }
                             Err(e) => {
                                 log_flow(&format!("[ERROR] Falha na etapa 3: {e}"));
-                                st.steps.service = format!("Erro: {e}");
+                                st.steps.service = format!("Error: {e}");
                                 st.steps.service_state = StepDotState::Error;
-                                st.steps.connection = "Falha".to_string();
+                                st.steps.connection = "Error".to_string();
                                 st.steps.connection_state = StepDotState::Error;
                                 st.phase = ConnectionPhase::Error(e);
                             }
@@ -566,6 +688,7 @@ impl AudioShareApp {
     }
 
     fn disconnect(&mut self) {
+        let lang = self.lang;
         let (adb_path, serial) = {
             let mut st = self.ui_state.lock().unwrap();
             st.user_wants_connected = false;
@@ -573,7 +696,7 @@ impl AudioShareApp {
             st.fallback_notice = None;
             st.pending_engine = None;
             st.active_ip = None;
-            st.steps = StepStatuses::default();
+            st.steps = StepStatuses::idle(lang);
             (st.adb_path.clone(), st.active_serial.take())
         };
 
@@ -590,6 +713,7 @@ impl AudioShareApp {
     }
 
     fn tick_state_machine(&mut self) {
+        let lang = self.lang;
         let pending = {
             let mut st = self.ui_state.lock().unwrap();
             st.pending_engine.take()
@@ -606,7 +730,7 @@ impl AudioShareApp {
             if let Err(e) = self.start_streaming_engines(p.mode, p.tether_ip) {
                 let mut st = self.ui_state.lock().unwrap();
                 st.phase = ConnectionPhase::Error(e.clone());
-                st.steps.connection = format!("Erro: {e}");
+                st.steps.connection = format!("Error: {e}");
                 st.steps.connection_state = StepDotState::Error;
             }
         }
@@ -614,7 +738,6 @@ impl AudioShareApp {
         let client_connected = self.stats.client_connected.load(Ordering::Relaxed);
         let pps = self.stats.packets_per_sec.load(Ordering::Relaxed);
 
-        // Sample live RX p99 / buffer into the rolling visual bar chart every 250 ms
         if self.last_bar_sample.elapsed() >= Duration::from_millis(250) {
             self.last_bar_sample = Instant::now();
             let sample_ms = if client_connected {
@@ -656,7 +779,7 @@ impl AudioShareApp {
             )
         };
 
-        if !user_wants_connected && self.config.auto_connect {
+        if !user_wants_connected && self.config.auto_connect && self.shot_state_override.is_none() {
             if let Some(ref last_serial) = self.config.last_device_serial {
                 if devices.iter().any(|d| &d.serial == last_serial && d.is_ready()) {
                     let mode = self.config.transport_mode;
@@ -677,7 +800,7 @@ impl AudioShareApp {
                 if !matches!(phase, ConnectionPhase::Reconnecting) {
                     let mut st = self.ui_state.lock().unwrap();
                     st.phase = ConnectionPhase::Reconnecting;
-                    st.steps.connection = "Cabo desconectado".to_string();
+                    st.steps.connection = i18n::t(lang, Key::StatusCableUnplugged).to_string();
                     st.steps.connection_state = StepDotState::Active;
                 }
                 return;
@@ -721,14 +844,336 @@ impl AudioShareApp {
             let mut st = self.ui_state.lock().unwrap();
             if client_connected {
                 st.phase = ConnectionPhase::Streaming;
-                st.steps.connection = format!("Transmitindo ({pps} pkt/s)");
+                st.steps.connection =
+                    format!("{} ({pps} pkt/s)", i18n::t(lang, Key::StatusStreaming));
                 st.steps.connection_state = StepDotState::Ok;
             } else if matches!(st.phase, ConnectionPhase::Streaming) {
                 st.phase = ConnectionPhase::WaitingForPhone;
-                st.steps.connection = "Reconectando...".to_string();
+                st.steps.connection = i18n::t(lang, Key::StatusReconnecting).to_string();
                 st.steps.connection_state = StepDotState::Active;
             }
         }
+    }
+
+    fn render_header(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, showing_guide: bool) {
+        let lang = self.lang;
+        let lang_popup_id = ui.make_persistent_id("lang_selector_popup");
+
+        ui.horizontal(|ui| {
+            ui_style::draw_wave_logo(ui, 24.0);
+            ui.add_space(2.0);
+            ui.label(
+                egui::RichText::new("UsbWave")
+                    .size(20.5)
+                    .strong()
+                    .color(TEXT_PRIMARY),
+            );
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // 1. Globe language switcher (top-right corner)
+                let globe_resp = ui_style::draw_globe_button(
+                    ui,
+                    i18n::t(lang, Key::TooltipChangeLang),
+                );
+                if globe_resp.clicked() {
+                    ui.memory_mut(|m| m.toggle_popup(lang_popup_id));
+                }
+
+                // 2. Guide (?) button to reopen or close guide
+                let help_resp = ui_style::draw_help_button(
+                    ui,
+                    i18n::t(lang, Key::TooltipOpenGuide),
+                );
+                if help_resp.clicked() {
+                    if showing_guide {
+                        self.guide_force_open = false;
+                        self.guide_skipped = true;
+                    } else {
+                        self.guide_force_open = true;
+                        self.guide_skipped = false;
+                    }
+                }
+
+                ui.add_space(4.0);
+
+                // 3. Profile name + circular avatar
+                ui.label(
+                    egui::RichText::new("dunkeltrolll")
+                        .size(12.5)
+                        .color(Color32::from_rgb(212, 212, 216)),
+                );
+                ui.add_space(2.0);
+                if let Some(ref tex) = self.avatar_tex {
+                    ui.image((tex.id(), Vec2::splat(30.0)));
+                }
+
+                // Language dropdown popup anchored below the Globe button
+                let mut picked: Option<Lang> = None;
+                egui::popup_below_widget(
+                    ui,
+                    lang_popup_id,
+                    &globe_resp,
+                    egui::PopupCloseBehavior::CloseOnClick,
+                    |ui| {
+                        ui.set_min_width(172.0);
+                        ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
+                        for candidate in Lang::ALL {
+                            let selected = candidate == self.lang;
+                            let text = egui::RichText::new(candidate.native_name())
+                                .size(12.5)
+                                .color(if selected { Color32::WHITE } else { TEXT_PRIMARY });
+                            let btn = egui::Button::new(text)
+                                .fill(if selected { ACCENT_PURPLE } else { Color32::TRANSPARENT })
+                                .stroke(Stroke::NONE)
+                                .rounding(Rounding::same(6.0))
+                                .min_size(Vec2::new(164.0, 26.0));
+                            if ui.add(btn).clicked() {
+                                picked = Some(candidate);
+                            }
+                        }
+                    },
+                );
+                if let Some(chosen) = picked {
+                    self.set_language(ctx, chosen);
+                }
+            });
+        });
+    }
+
+    fn render_footer(&self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        let lang = self.lang;
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            ui.label(
+                egui::RichText::new(i18n::t(lang, Key::FooterText))
+                    .size(11.5)
+                    .color(TEXT_MUTED),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let link = ui.add(
+                    egui::Label::new(
+                        egui::RichText::new("GitHub")
+                            .size(11.5)
+                            .color(TEXT_SECONDARY),
+                    )
+                    .sense(Sense::click()),
+                );
+                if link.clicked() {
+                    ctx.open_url(egui::OpenUrl::new_tab(
+                        "https://github.com/dunkeltrolll/UsbWave",
+                    ));
+                }
+            });
+        });
+    }
+
+    fn render_guide_view(
+        &mut self,
+        ui: &mut egui::Ui,
+        guide_state: GuideState,
+        adb_missing: bool,
+    ) {
+        let lang = self.lang;
+
+        if adb_missing {
+            ui_style::banner(ui, BannerKind::Error, i18n::t(lang, Key::BannerAdbMissing));
+        }
+
+        if let Some(ref warn) = self.font_warning {
+            ui_style::banner(ui, BannerKind::Warning, warn);
+        }
+
+        let (hero_accent, title_key, sub_key) = match guide_state {
+            GuideState::NoDevice => (
+                ACCENT_PURPLE,
+                Key::GuideNoDeviceTitle,
+                Key::GuideNoDeviceSub,
+            ),
+            GuideState::Unauthorized => (
+                AMBER_TEXT,
+                Key::GuideUnauthTitle,
+                Key::GuideUnauthSub,
+            ),
+            GuideState::NoTethering => (
+                ACCENT_PURPLE,
+                Key::GuideNoTetherTitle,
+                Key::GuideNoTetherSub,
+            ),
+            GuideState::Bluetooth => (
+                AMBER_TEXT,
+                Key::GuideBtTitle,
+                Key::GuideBtSub,
+            ),
+            GuideState::Ready => (
+                ui_style::GREEN_DOT,
+                Key::GuideNoDeviceTitle,
+                Key::GuideNoDeviceSub,
+            ),
+        };
+
+        let (s1, s2, s3, s4) = match guide_state {
+            GuideState::NoDevice => (
+                GuideStepStatus::Current,
+                GuideStepStatus::Pending,
+                GuideStepStatus::Pending,
+                GuideStepStatus::Pending,
+            ),
+            GuideState::Unauthorized => (
+                GuideStepStatus::Done,
+                GuideStepStatus::Current,
+                GuideStepStatus::Pending,
+                GuideStepStatus::Pending,
+            ),
+            GuideState::NoTethering => (
+                GuideStepStatus::Done,
+                GuideStepStatus::Done,
+                GuideStepStatus::Current,
+                GuideStepStatus::Pending,
+            ),
+            GuideState::Bluetooth => (
+                GuideStepStatus::Done,
+                GuideStepStatus::Done,
+                GuideStepStatus::Done,
+                GuideStepStatus::Current,
+            ),
+            GuideState::Ready => (
+                GuideStepStatus::Done,
+                GuideStepStatus::Done,
+                GuideStepStatus::Done,
+                GuideStepStatus::Done,
+            ),
+        };
+
+        // Scrollable body so even verbose languages (German, Russian) never clip at 480 px
+        let footer_reserve = 30.0;
+        let max_scroll_h = (ui.available_height() - footer_reserve).max(200.0);
+        egui::ScrollArea::vertical()
+            .max_height(max_scroll_h)
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(6.0);
+                    ui_style::draw_usb_hero_icon(ui, hero_accent);
+                    ui.add_space(8.0);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(i18n::t(lang, title_key))
+                                .size(19.0)
+                                .strong()
+                                .color(TEXT_PRIMARY),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(3.0);
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(i18n::t(lang, sub_key))
+                                .size(12.5)
+                                .color(TEXT_SECONDARY),
+                        )
+                        .wrap(),
+                    );
+                });
+
+                ui.add_space(12.0);
+
+                let why_prefix = i18n::t(lang, Key::WhyPrefix);
+                ui_style::guide_step_card(
+                    ui,
+                    1,
+                    s1,
+                    i18n::t(lang, Key::Step1Title),
+                    i18n::t(lang, Key::Step1Desc),
+                    why_prefix,
+                    i18n::t(lang, Key::Step1Why),
+                );
+                ui.add_space(6.0);
+                ui_style::guide_step_card(
+                    ui,
+                    2,
+                    s2,
+                    i18n::t(lang, Key::Step2Title),
+                    i18n::t(lang, Key::Step2Desc),
+                    why_prefix,
+                    i18n::t(lang, Key::Step2Why),
+                );
+                ui.add_space(6.0);
+                ui_style::guide_step_card(
+                    ui,
+                    3,
+                    s3,
+                    i18n::t(lang, Key::Step3Title),
+                    i18n::t(lang, Key::Step3Desc),
+                    why_prefix,
+                    i18n::t(lang, Key::Step3Why),
+                );
+                ui.add_space(6.0);
+                ui_style::guide_step_card(
+                    ui,
+                    4,
+                    s4,
+                    i18n::t(lang, Key::Step4Title),
+                    i18n::t(lang, Key::Step4Desc),
+                    why_prefix,
+                    i18n::t(lang, Key::Step4Why),
+                );
+
+                ui.add_space(12.0);
+
+                // Big purple pill button: "Verificar novamente"
+                let btn_w = ui.available_width();
+                let btn_h = 42.0;
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(btn_w, btn_h), Sense::click());
+                let fill = if resp.hovered() {
+                    ACCENT_PURPLE_HOVER
+                } else {
+                    ACCENT_PURPLE
+                };
+                let p = ui.painter();
+                p.rect_filled(rect, Rounding::same(21.0), fill);
+                p.text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    i18n::t(lang, Key::BtnRecheck),
+                    egui::FontId::proportional(14.5),
+                    Color32::WHITE,
+                );
+                if resp.clicked() {
+                    self.trigger_immediate_recheck();
+                }
+
+                ui.add_space(8.0);
+
+                // Auto-connect checkbox (existing config option)
+                let mut auto = self.config.auto_connect;
+                if ui_style::purple_checkbox(
+                    ui,
+                    &mut auto,
+                    i18n::t(lang, Key::CheckAutoConnect),
+                ) {
+                    self.config.auto_connect = auto;
+                    self.config.save();
+                }
+
+                ui.add_space(6.0);
+
+                // Small "Pular guia" link centered
+                ui.vertical_centered(|ui| {
+                    let skip = ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(i18n::t(lang, Key::LinkSkipGuide))
+                                .size(12.0)
+                                .color(TEXT_SECONDARY)
+                                .underline(),
+                        )
+                        .sense(Sense::click()),
+                    );
+                    if skip.clicked() {
+                        self.guide_skipped = true;
+                        self.guide_force_open = false;
+                    }
+                });
+            });
     }
 }
 
@@ -743,6 +1188,7 @@ impl eframe::App for AudioShareApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.stats.gui_repaint_active.store(true, Ordering::Relaxed);
         self.tick_state_machine();
+
         // Limit GUI repaint to ~30 fps when streaming and ~6 fps when idle
         let is_active = self.stats.client_connected.load(Ordering::Relaxed);
         ctx.request_repaint_after(Duration::from_millis(if is_active { 33 } else { 150 }));
@@ -751,9 +1197,12 @@ impl eframe::App for AudioShareApp {
         if let Some(ref path) = self.screenshot_path.clone() {
             self.screenshot_frame += 1;
             let connected_now = self.stats.client_connected.load(Ordering::Relaxed);
-            if !self.screenshot_requested
-                && (self.screenshot_frame >= 160 || (connected_now && self.screenshot_frame >= 60))
-            {
+            let ready_for_shot = if self.shot_state_override.is_some() {
+                self.screenshot_frame >= 18
+            } else {
+                self.screenshot_frame >= 160 || (connected_now && self.screenshot_frame >= 60)
+            };
+            if !self.screenshot_requested && ready_for_shot {
                 self.screenshot_requested = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot);
             }
@@ -766,6 +1215,9 @@ impl eframe::App for AudioShareApp {
                             let _ = buf.save(path);
                         }
                         self.screenshot_path = None;
+                        if self.shot_state_override.is_some() {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
                     }
                 }
             });
@@ -801,6 +1253,47 @@ impl eframe::App for AudioShareApp {
         let ready_device = devices.iter().find(|d| d.is_ready()).cloned();
         let any_device = ready_device.clone().or_else(|| devices.first().cloned());
         let connected = self.stats.client_connected.load(Ordering::Relaxed);
+
+        // Determine live onboarding state (with optional QA override for screenshots)
+        let guide_state = if let Some(ref ov) = self.shot_state_override {
+            match ov.as_str() {
+                "no_device" => GuideState::NoDevice,
+                "unauthorized" => GuideState::Unauthorized,
+                "no_tether" => GuideState::NoTethering,
+                "bluetooth" => GuideState::Bluetooth,
+                "main" => GuideState::Ready,
+                _ => GuideState::NoDevice,
+            }
+        } else if ready_device.is_none() {
+            if devices.iter().any(|d| d.state == "unauthorized") {
+                GuideState::Unauthorized
+            } else if any_device.is_some() {
+                GuideState::Unauthorized
+            } else {
+                GuideState::NoDevice
+            }
+        } else if detected_tether_ip.is_none() {
+            GuideState::NoTethering
+        } else if audio_route.is_bluetooth {
+            GuideState::Bluetooth
+        } else {
+            GuideState::Ready
+        };
+
+        // Auto-advance to main screen as soon as everything is ready
+        if guide_state == GuideState::Ready && !self.guide_force_open {
+            self.guide_skipped = false;
+        }
+
+        let showing_guide = if let Some(ref ov) = self.shot_state_override {
+            ov != "main"
+        } else if self.guide_force_open {
+            true
+        } else {
+            !user_wants_connected && !connected && !self.guide_skipped && guide_state != GuideState::Ready
+        };
+
+        let lang = self.lang;
         let device_short_name = any_device
             .as_ref()
             .map(|d| {
@@ -810,7 +1303,7 @@ impl eframe::App for AudioShareApp {
                     d.model.replace('_', " ")
                 }
             })
-            .unwrap_or_else(|| "Nenhum dispositivo USB".to_string());
+            .unwrap_or_else(|| i18n::t(lang, Key::NoUsbDevice).to_string());
 
         egui::CentralPanel::default()
             .frame(
@@ -821,44 +1314,32 @@ impl eframe::App for AudioShareApp {
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(8.0, 7.5);
 
-                // 1. HEADER: [Wave Logo + UsbWave]  ...  [Circular 30px Avatar + dunkeltrolll]
-                ui.horizontal(|ui| {
-                    ui_style::draw_wave_logo(ui, 24.0);
-                    ui.add_space(2.0);
-                    ui.label(
-                        egui::RichText::new("UsbWave")
-                            .size(21.0)
-                            .strong()
-                            .color(TEXT_PRIMARY),
-                    );
+                // 1. HEADER: [Wave Logo + UsbWave] ... [Avatar + dunkeltrolll + ? + Globe]
+                self.render_header(ctx, ui, showing_guide);
 
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(
-                            egui::RichText::new("dunkeltrolll")
-                                .size(13.0)
-                                .color(Color32::from_rgb(212, 212, 216)),
-                        );
-                        ui.add_space(4.0);
-                        if let Some(ref tex) = self.avatar_tex {
-                            ui.image((tex.id(), Vec2::splat(30.0)));
-                        }
-                    });
-                });
+                if showing_guide {
+                    self.render_guide_view(ui, guide_state, adb_path.is_none());
+                    self.render_footer(ctx, ui);
+                    return;
+                }
 
                 // 2. STATUS / ALERT BANNERS
                 if adb_path.is_none() {
-                    ui_style::banner(
-                        ui,
-                        BannerKind::Error,
-                        "adb.exe não encontrado — adicione platform-tools ao PATH.",
-                    );
+                    ui_style::banner(ui, BannerKind::Error, i18n::t(lang, Key::BannerAdbMissing));
+                }
+
+                if let Some(ref warn) = self.font_warning {
+                    ui_style::banner(ui, BannerKind::Warning, warn);
                 }
 
                 if connected {
                     ui_style::banner(
                         ui,
                         BannerKind::Success,
-                        &format!("Conectado com {device_short_name}"),
+                        &format!(
+                            "{} {device_short_name}",
+                            i18n::t(lang, Key::BannerConnectedWith)
+                        ),
                     );
                 } else if let ConnectionPhase::Error(ref err) = phase {
                     ui_style::banner(ui, BannerKind::Error, err);
@@ -867,26 +1348,25 @@ impl eframe::App for AudioShareApp {
                 }
 
                 if audio_route.is_bluetooth {
-                    ui_style::banner(
-                        ui,
-                        BannerKind::Warning,
-                        "Saída Bluetooth: adiciona 100-250 ms. Use alto-falante ou fone com fio.",
-                    );
+                    ui_style::banner(ui, BannerKind::Warning, i18n::t(lang, Key::BannerBtWarning));
                 }
 
                 if let Some(ref notice) = fallback_notice {
                     ui_style::banner(ui, BannerKind::Warning, notice);
                     if let Some(ref tip) = detected_tether_ip {
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             ui.label(
-                                egui::RichText::new(format!("Ancoragem USB detectada ({tip})"))
-                                    .size(12.0)
-                                    .color(ui_style::GREEN_DOT),
+                                egui::RichText::new(format!(
+                                    "{} ({tip})",
+                                    i18n::t(lang, Key::BannerTetherDetected)
+                                ))
+                                .size(12.0)
+                                .color(ui_style::GREEN_DOT),
                             );
                             if ui
                                 .add(
                                     egui::Button::new(
-                                        egui::RichText::new("Trocar para Tethering+UDP")
+                                        egui::RichText::new(i18n::t(lang, Key::BtnSwitchTetherUdp))
                                             .size(12.0)
                                             .color(Color32::WHITE),
                                     )
@@ -906,13 +1386,13 @@ impl eframe::App for AudioShareApp {
                     }
                 }
 
-                // 3. CARD 1 — DISPOSITIVO
+                // 3. CARD 1 — DEVICE
                 ui_style::card(ui, |ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
                     ui.horizontal(|ui| {
                         ui_style::draw_phone_icon(ui);
                         ui.label(
-                            egui::RichText::new("Dispositivo")
+                            egui::RichText::new(i18n::t(lang, Key::CardDevice))
                                 .size(13.5)
                                 .strong()
                                 .color(TEXT_PRIMARY),
@@ -935,7 +1415,7 @@ impl eframe::App for AudioShareApp {
                         TransportMode::UsbTethering => "Tethering+TCP",
                         TransportMode::AdbReverse => {
                             if fallback_notice.is_some() {
-                                "ADB Reverse+TCP (fallback)"
+                                i18n::t(lang, Key::ModeAdbFallback)
                             } else {
                                 "ADB Reverse+TCP"
                             }
@@ -948,41 +1428,52 @@ impl eframe::App for AudioShareApp {
                     let burst = self.stats.phone_oboe_burst_frames.load(Ordering::Relaxed);
                     let oboe_flags = self.stats.phone_oboe_flags.load(Ordering::Relaxed);
                     let mmap_str = if (oboe_flags & 1) != 0 {
-                        "MMAP Ativo"
+                        i18n::t(lang, Key::MmapActive)
                     } else {
-                        "MMAP Inativo"
+                        i18n::t(lang, Key::MmapInactive)
                     };
+                    let route_lbl = route_display_label(lang, &audio_route);
                     let route_line = if burst > 0 {
                         format!(
-                            "Rota de áudio: {} · Oboe burst={} ({:.1} ms) · {}",
-                            audio_route.label,
+                            "{}: {} · Oboe burst={} ({:.1} ms) · {}",
+                            i18n::t(lang, Key::LabelAudioRoute),
+                            route_lbl,
                             burst,
                             burst as f32 / 48.0,
                             mmap_str
                         )
                     } else {
-                        format!("Rota de áudio: {} · Oboe: --", audio_route.label)
+                        format!(
+                            "{}: {} · Oboe: --",
+                            i18n::t(lang, Key::LabelAudioRoute),
+                            route_lbl
+                        )
                     };
 
                     ui.label(
-                        egui::RichText::new(format!("Modo: {mode_str}"))
+                        egui::RichText::new(format!("{}: {mode_str}", i18n::t(lang, Key::LabelMode)))
                             .size(12.0)
                             .color(TEXT_SECONDARY),
                     );
                     ui.label(
-                        egui::RichText::new(format!("IP: {ip_display}"))
+                        egui::RichText::new(format!("{}: {ip_display}", i18n::t(lang, Key::LabelIp)))
                             .size(12.0)
                             .color(TEXT_SECONDARY),
                     );
-                    ui.label(egui::RichText::new(route_line).size(12.0).color(TEXT_SECONDARY));
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(route_line).size(12.0).color(TEXT_SECONDARY),
+                        )
+                        .wrap(),
+                    );
                 });
 
-                // 4. CARD 2 — ETAPAS DA CONEXÃO (4-column dots)
+                // 4. CARD 2 — CONNECTION STEPS (4-column dots)
                 ui_style::card(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui_style::draw_nodes_icon(ui);
                         ui.label(
-                            egui::RichText::new("Etapas da conexão")
+                            egui::RichText::new(i18n::t(lang, Key::CardSteps))
                                 .size(13.5)
                                 .strong()
                                 .color(TEXT_PRIMARY),
@@ -993,35 +1484,36 @@ impl eframe::App for AudioShareApp {
                         ui_style::status_dot(
                             &mut cols[0],
                             steps.adapter_state,
-                            "Adaptador",
+                            i18n::t(lang, Key::StepAdapter),
                             &steps.adapter,
                         );
                         ui_style::status_dot(
                             &mut cols[1],
                             steps.ip_state,
-                            "IP do celular",
+                            i18n::t(lang, Key::StepPhoneIp),
                             &steps.ip,
                         );
                         ui_style::status_dot(
                             &mut cols[2],
                             steps.service_state,
-                            "Serviço",
+                            i18n::t(lang, Key::StepService),
                             &steps.service,
                         );
                         ui_style::status_dot(
                             &mut cols[3],
                             steps.connection_state,
-                            "Conexão",
+                            i18n::t(lang, Key::StepConnection),
                             &steps.connection,
                         );
                     });
                 });
 
-                // 5. SEGMENTED TRANSPORT TABS (Tethering UDP | Tethering TCP | ADB TCP)
+                // 5. SEGMENTED TRANSPORT TABS
                 {
                     let total_w = ui.available_width();
                     let bar_h = 36.0;
-                    let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(total_w, bar_h), Sense::hover());
+                    let (bar_rect, _) =
+                        ui.allocate_exact_size(Vec2::new(total_w, bar_h), Sense::hover());
                     let p = ui.painter();
                     p.rect_filled(bar_rect, Rounding::same(9.0), BG_CARD);
                     p.rect_stroke(bar_rect, Rounding::same(9.0), Stroke::new(1.0_f32, BORDER_CARD));
@@ -1029,9 +1521,9 @@ impl eframe::App for AudioShareApp {
                     let inner = bar_rect.shrink(3.0);
                     let seg_w = inner.width() / 3.0;
                     let modes = [
-                        (TransportMode::UsbTetheringUdp, "Tethering UDP"),
-                        (TransportMode::UsbTethering, "Tethering TCP"),
-                        (TransportMode::AdbReverse, "ADB TCP"),
+                        (TransportMode::UsbTetheringUdp, i18n::t(lang, Key::TabTetherUdp)),
+                        (TransportMode::UsbTethering, i18n::t(lang, Key::TabTetherTcp)),
+                        (TransportMode::AdbReverse, i18n::t(lang, Key::TabAdbTcp)),
                     ];
                     for (i, (m, lbl)) in modes.iter().enumerate() {
                         let seg_rect = egui::Rect::from_min_max(
@@ -1041,7 +1533,11 @@ impl eframe::App for AudioShareApp {
                         let resp = ui.interact(
                             seg_rect,
                             ui.id().with(("seg_tab", i)),
-                            if !user_wants_connected { Sense::click() } else { Sense::hover() },
+                            if !user_wants_connected {
+                                Sense::click()
+                            } else {
+                                Sense::hover()
+                            },
                         );
                         let active = self.config.transport_mode == *m;
                         if active {
@@ -1053,7 +1549,7 @@ impl eframe::App for AudioShareApp {
                             seg_rect.center(),
                             egui::Align2::CENTER_CENTER,
                             *lbl,
-                            egui::FontId::proportional(12.5),
+                            egui::FontId::proportional(12.0),
                             if active { Color32::WHITE } else { TEXT_SECONDARY },
                         );
                         if resp.clicked() && !user_wants_connected {
@@ -1078,16 +1574,21 @@ impl eframe::App for AudioShareApp {
                     p.rect_filled(rect, Rounding::same(8.0), fill);
                     let cx = rect.center().x;
                     let cy = rect.center().y;
+                    let label = i18n::t(lang, Key::BtnDisconnect);
+                    let galley = p.layout_no_wrap(
+                        label.to_string(),
+                        egui::FontId::proportional(15.0),
+                        Color32::WHITE,
+                    );
+                    let text_w = galley.size().x;
                     let sq = egui::Rect::from_center_size(
-                        Pos2::new(cx - 50.0, cy),
+                        Pos2::new(cx - text_w * 0.5 - 12.0, cy),
                         Vec2::splat(10.0),
                     );
                     p.rect_filled(sq, Rounding::same(1.5), Color32::WHITE);
-                    p.text(
-                        Pos2::new(cx + 8.0, cy),
-                        egui::Align2::CENTER_CENTER,
-                        "Desconectar",
-                        egui::FontId::proportional(15.0),
+                    p.galley(
+                        Pos2::new(cx - text_w * 0.5 + 6.0, cy - galley.size().y * 0.5),
+                        galley,
                         Color32::WHITE,
                     );
                     if resp.clicked() {
@@ -1119,18 +1620,20 @@ impl eframe::App for AudioShareApp {
                     } else {
                         TEXT_MUTED
                     };
-                    // Play triangle
+                    let label = i18n::t(lang, Key::BtnConnect);
+                    let galley =
+                        p.layout_no_wrap(label.to_string(), egui::FontId::proportional(15.0), fg);
+                    let text_w = galley.size().x;
+                    let tri_x = cx - text_w * 0.5 - 14.0;
                     let tri = vec![
-                        Pos2::new(cx - 44.0, cy - 5.5),
-                        Pos2::new(cx - 44.0, cy + 5.5),
-                        Pos2::new(cx - 34.0, cy),
+                        Pos2::new(tri_x, cy - 5.5),
+                        Pos2::new(tri_x, cy + 5.5),
+                        Pos2::new(tri_x + 10.0, cy),
                     ];
                     p.add(egui::Shape::convex_polygon(tri, fg, Stroke::NONE));
-                    p.text(
-                        Pos2::new(cx + 6.0, cy),
-                        egui::Align2::CENTER_CENTER,
-                        "Conectar",
-                        egui::FontId::proportional(15.0),
+                    p.galley(
+                        Pos2::new(cx - text_w * 0.5 + 6.0, cy - galley.size().y * 0.5),
+                        galley,
                         fg,
                     );
                     if can_connect && resp.clicked() {
@@ -1143,23 +1646,18 @@ impl eframe::App for AudioShareApp {
 
                 // 7. AUTO-CONNECT CHECKBOX
                 let mut auto = self.config.auto_connect;
-                if ui_style::purple_checkbox(
-                    ui,
-                    &mut auto,
-                    "Conectar automaticamente ao último dispositivo usado",
-                ) {
+                if ui_style::purple_checkbox(ui, &mut auto, i18n::t(lang, Key::CheckAutoConnect)) {
                     self.config.auto_connect = auto;
                     self.config.save();
                 }
 
-                // 8. CARD 3 — ALVO DO BUFFER
+                // 8. CARD 3 — BUFFER TARGET
                 ui_style::card(ui, |ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
                     let phone_target_ms =
                         self.stats.phone_target_us.load(Ordering::Relaxed) as f32 / 1000.0;
                     let adaptive_on = self.config.auto_adapt;
 
-                    // When adaptive is ON, reflect the real active target on the phone (read-only)
                     let mut display_target: u16 = if adaptive_on {
                         if connected && phone_target_ms >= 6.0 {
                             (phone_target_ms.round() as u16)
@@ -1174,7 +1672,7 @@ impl eframe::App for AudioShareApp {
                     ui.horizontal(|ui| {
                         ui_style::draw_sliders_icon(ui);
                         ui.label(
-                            egui::RichText::new("Alvo do buffer")
+                            egui::RichText::new(i18n::t(lang, Key::CardBufferTarget))
                                 .size(13.5)
                                 .strong()
                                 .color(TEXT_PRIMARY),
@@ -1182,12 +1680,20 @@ impl eframe::App for AudioShareApp {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let val_text = if adaptive_on {
                                 if connected {
-                                    format!("Adaptativo: {:.0} ms", phone_target_ms)
+                                    format!(
+                                        "{}: {:.0} ms",
+                                        i18n::t(lang, Key::TargetAdaptiveActive),
+                                        phone_target_ms
+                                    )
                                 } else {
-                                    "Adaptativo (auto)".to_string()
+                                    i18n::t(lang, Key::TargetAdaptiveAuto).to_string()
                                 }
                             } else {
-                                format!("Manual: {} ms", display_target)
+                                format!(
+                                    "{}: {} ms",
+                                    i18n::t(lang, Key::TargetManual),
+                                    display_target
+                                )
                             };
                             ui.label(
                                 egui::RichText::new(val_text)
@@ -1239,7 +1745,6 @@ impl eframe::App for AudioShareApp {
                         });
                     });
 
-                    // 6 ms ... 60 ms range captions aligned to slider width
                     let slider_w = (ui.available_width() - 72.0).max(120.0);
                     let (cap_rect, _) =
                         ui.allocate_exact_size(Vec2::new(slider_w, 13.0), Sense::hover());
@@ -1266,10 +1771,13 @@ impl eframe::App for AudioShareApp {
                     }
 
                     let mut adapt = self.config.auto_adapt;
-                    if ui_style::purple_checkbox(ui, &mut adapt, "Alvo adaptativo (p99 + burst)") {
+                    if ui_style::purple_checkbox(
+                        ui,
+                        &mut adapt,
+                        i18n::t(lang, Key::CheckAdaptiveTarget),
+                    ) {
                         self.config.auto_adapt = adapt;
                         if !adapt && connected && phone_target_ms >= 6.0 {
-                            // Seed manual slider from current active phone target
                             self.config.target_buffer_ms = (phone_target_ms.round() as u16)
                                 .clamp(MIN_TARGET_BUFFER_MS, MAX_TARGET_BUFFER_MS);
                             self.stats.set_desired_target_ms(self.config.target_buffer_ms);
@@ -1279,13 +1787,13 @@ impl eframe::App for AudioShareApp {
                     }
                 });
 
-                // 9. CARD 4 — ESTATÍSTICAS AO VIVO
+                // 9. CARD 4 — LIVE STATS
                 ui_style::card(ui, |ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
                     ui.horizontal(|ui| {
                         ui_style::draw_bars_icon(ui);
                         ui.label(
-                            egui::RichText::new("Estatísticas ao vivo")
+                            egui::RichText::new(i18n::t(lang, Key::CardLiveStats))
                                 .size(13.5)
                                 .strong()
                                 .color(TEXT_PRIMARY),
@@ -1309,7 +1817,6 @@ impl eframe::App for AudioShareApp {
                     ui.add_space(2.0);
                     let stats_top = ui.cursor().top();
                     ui.columns(2, |cols| {
-                        // Left: Hero latency metric + short breakdown
                         cols[0].vertical_centered(|ui| {
                             ui.add_space(4.0);
                             let big_text = if connected {
@@ -1329,27 +1836,30 @@ impl eframe::App for AudioShareApp {
                                     .color(big_color),
                             );
                             ui.label(
-                                egui::RichText::new("Latência estimada")
+                                egui::RichText::new(i18n::t(lang, Key::LabelEstLatency))
                                     .size(11.5)
                                     .color(TEXT_SECONDARY),
                             );
                             let cap_ms =
-                                self.stats.capture_latency_us.load(Ordering::Relaxed) as f32 / 1000.0;
+                                self.stats.capture_latency_us.load(Ordering::Relaxed) as f32
+                                    / 1000.0;
                             let out_ms =
-                                self.stats.phone_output_latency_us.load(Ordering::Relaxed) as f32 / 1000.0;
+                                self.stats.phone_output_latency_us.load(Ordering::Relaxed) as f32
+                                    / 1000.0;
                             let brk = if connected {
-                                format!("Cap ~{cap_ms:.0} + Buf {phone_buf_ms:.0} + Oboe {out_ms:.0} ms")
+                                format!(
+                                    "Cap ~{cap_ms:.0} + Buf {phone_buf_ms:.0} + Oboe {out_ms:.0} ms"
+                                )
                             } else {
-                                "Cap + Buf + Oboe (estimativa)".to_string()
+                                i18n::t(lang, Key::LatencyBreakdownIdle).to_string()
                             };
                             ui.label(egui::RichText::new(brk).size(10.0).color(TEXT_MUTED));
                         });
 
-                        // Right: Stat rows
                         cols[1].spacing_mut().item_spacing = Vec2::new(4.0, 2.5);
                         ui_style::stat_row(
                             &mut cols[1],
-                            "Pacotes/s",
+                            i18n::t(lang, Key::StatPacketsPerSec),
                             &if connected {
                                 format!("{pps}")
                             } else {
@@ -1358,7 +1868,7 @@ impl eframe::App for AudioShareApp {
                         );
                         ui_style::stat_row(
                             &mut cols[1],
-                            "Buffer do celular",
+                            i18n::t(lang, Key::StatPhoneBuffer),
                             &if connected {
                                 format!("{phone_buf_ms:.1} ms")
                             } else {
@@ -1367,7 +1877,7 @@ impl eframe::App for AudioShareApp {
                         );
                         ui_style::stat_row(
                             &mut cols[1],
-                            "Underruns",
+                            i18n::t(lang, Key::StatUnderruns),
                             &if connected {
                                 format!("{underruns}")
                             } else {
@@ -1376,7 +1886,7 @@ impl eframe::App for AudioShareApp {
                         );
                         ui_style::stat_row(
                             &mut cols[1],
-                            "Descartes",
+                            i18n::t(lang, Key::StatDrops),
                             &if connected {
                                 format!("{pc_drops} / {phone_drops}")
                             } else {
@@ -1385,7 +1895,7 @@ impl eframe::App for AudioShareApp {
                         );
                         ui_style::stat_row(
                             &mut cols[1],
-                            "Perdidos",
+                            i18n::t(lang, Key::StatLost),
                             &if connected {
                                 format!("{seq_lost} (ooo: {seq_ooo})")
                             } else {
@@ -1393,7 +1903,7 @@ impl eframe::App for AudioShareApp {
                             },
                         );
                     });
-                    // Subtle vertical divider between hero latency and stat rows
+
                     let stats_bottom = ui.cursor().top() - 4.0;
                     let div_x = ui.min_rect().center().x - 4.0;
                     ui.painter().line_segment(
@@ -1423,7 +1933,7 @@ impl eframe::App for AudioShareApp {
 
                     ui_style::bucket_histogram(
                         ui,
-                        "RX Celular (ms, escala log)",
+                        i18n::t(lang, Key::HistRxTitle),
                         rx_p99,
                         rx_max,
                         rx_h,
@@ -1433,7 +1943,7 @@ impl eframe::App for AudioShareApp {
                     ui.add_space(2.0);
                     ui_style::bucket_histogram(
                         ui,
-                        "TX PC (ms, escala log)",
+                        i18n::t(lang, Key::HistTxTitle),
                         tx_p99,
                         tx_max,
                         tx_h,
@@ -1442,30 +1952,8 @@ impl eframe::App for AudioShareApp {
                     );
                 });
 
-                // 10. FOOTER: "UsbWave v1.0 · Feito por dunkeltrolll" ... "GitHub"
-                ui.add_space(2.0);
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new("UsbWave v1.0 · Feito por dunkeltrolll")
-                            .size(11.5)
-                            .color(TEXT_MUTED),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let link = ui.add(
-                            egui::Label::new(
-                                egui::RichText::new("GitHub")
-                                    .size(11.5)
-                                    .color(TEXT_SECONDARY),
-                            )
-                            .sense(Sense::click()),
-                        );
-                        if link.clicked() {
-                            ctx.open_url(egui::OpenUrl::new_tab(
-                                "https://github.com/dunkeltrolll/UsbWave",
-                            ));
-                        }
-                    });
-                });
+                // 10. FOOTER
+                self.render_footer(ctx, ui);
             });
         self.stats.gui_repaint_active.store(false, Ordering::Relaxed);
     }

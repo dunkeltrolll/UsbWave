@@ -4,7 +4,9 @@ mod adb;
 mod audio;
 mod config;
 mod diag_log;
+mod fonts;
 mod gui;
+mod i18n;
 mod net_adapter;
 mod network;
 mod protocol;
@@ -17,8 +19,8 @@ use eframe::egui;
 
 fn main() -> eframe::Result<()> {
     let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size([440.0, 845.0])
-        .with_min_inner_size([410.0, 800.0])
+        .with_inner_size([480.0, 845.0])
+        .with_min_inner_size([460.0, 740.0])
         .with_resizable(true);
 
     if let Some(icon) = ui_style::load_window_icon() {

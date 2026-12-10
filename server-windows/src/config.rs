@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 
+use crate::i18n::Lang;
 use crate::protocol::{
     DEFAULT_PORT, DEFAULT_TARGET_BUFFER_MS, MAX_TARGET_BUFFER_MS, MIN_TARGET_BUFFER_MS,
 };
@@ -39,6 +40,8 @@ pub struct AppConfig {
     pub transport_mode: TransportMode,
     #[serde(default = "default_tether_ip")]
     pub tether_ip: String,
+    #[serde(default)]
+    pub language: Option<Lang>,
 }
 
 impl Default for AppConfig {
@@ -51,6 +54,7 @@ impl Default for AppConfig {
             auto_adapt: true,
             transport_mode: TransportMode::UsbTetheringUdp,
             tether_ip: default_tether_ip(),
+            language: None,
         }
     }
 }

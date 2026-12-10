@@ -233,16 +233,27 @@ pub fn install_apk_if_needed(adb_path: &Path, serial: &str) -> Result<bool, Stri
     Ok(true)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AudioRouteKind {
+    Speaker,
+    Wired,
+    UsbHeadset,
+    Bluetooth,
+    Unknown,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AudioRouteInfo {
-    pub label: String,
+    pub kind: AudioRouteKind,
+    pub raw_label: String,
     pub is_bluetooth: bool,
 }
 
 impl Default for AudioRouteInfo {
     fn default() -> Self {
         Self {
-            label: "Desconhecida".to_string(),
+            kind: AudioRouteKind::Unknown,
+            raw_label: String::new(),
             is_bluetooth: false,
         }
     }
@@ -306,27 +317,32 @@ pub fn detect_audio_route(adb_path: &Path, serial: &str) -> AudioRouteInfo {
             if lower.contains("bt_a2dp") || lower.contains("ble_headset") || lower.contains("bt_sco")
             {
                 return AudioRouteInfo {
-                    label: "Bluetooth A2DP".to_string(),
+                    kind: AudioRouteKind::Bluetooth,
+                    raw_label: "Bluetooth A2DP".to_string(),
                     is_bluetooth: true,
                 };
             } else if lower.contains("usb_headset") || lower.contains("usb_device") {
                 return AudioRouteInfo {
-                    label: "Fone USB".to_string(),
+                    kind: AudioRouteKind::UsbHeadset,
+                    raw_label: String::new(),
                     is_bluetooth: false,
                 };
             } else if lower.contains("headset") || lower.contains("headphone") {
                 return AudioRouteInfo {
-                    label: "Fone com fio".to_string(),
+                    kind: AudioRouteKind::Wired,
+                    raw_label: String::new(),
                     is_bluetooth: false,
                 };
             } else if lower.contains("speaker") {
                 return AudioRouteInfo {
-                    label: "Alto-falante".to_string(),
+                    kind: AudioRouteKind::Speaker,
+                    raw_label: String::new(),
                     is_bluetooth: false,
                 };
             }
             return AudioRouteInfo {
-                label: t.trim_start_matches("Devices:").trim().to_string(),
+                kind: AudioRouteKind::Unknown,
+                raw_label: t.trim_start_matches("Devices:").trim().to_string(),
                 is_bluetooth: false,
             };
         }

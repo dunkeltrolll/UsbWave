@@ -141,7 +141,7 @@ pub fn banner(ui: &mut egui::Ui, kind: BannerKind, text: &str) {
                     }
                 }
                 ui.add_space(2.0);
-                ui.label(egui::RichText::new(text).color(fg).size(12.5));
+                ui.add(egui::Label::new(egui::RichText::new(text).color(fg).size(12.5)).wrap());
             });
         });
 }
@@ -207,6 +207,7 @@ pub fn purple_checkbox(ui: &mut egui::Ui, checked: &mut bool, text: &str) -> boo
         }
         let lbl = ui.add(
             egui::Label::new(egui::RichText::new(text).size(12.5).color(TEXT_PRIMARY))
+                .wrap()
                 .sense(Sense::click()),
         );
         if lbl.clicked() {
@@ -459,6 +460,241 @@ fn draw_cross(p: &egui::Painter, c: Pos2, s: f32, color: Color32) {
         [Pos2::new(c.x + s, c.y - s), Pos2::new(c.x - s, c.y + s)],
         Stroke::new(1.8, color),
     );
+}
+
+// --- Onboarding / Guide & Header Utility Icons ---
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GuideStepStatus {
+    Done,
+    Current,
+    Pending,
+}
+
+/// Large USB trident icon inside soft concentric purple circles (Welcome screen hero).
+pub fn draw_usb_hero_icon(ui: &mut egui::Ui, accent: Color32) {
+    let size = 94.0;
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    let p = ui.painter();
+    let c = rect.center();
+
+    // Outer subtle ring + inner soft circle
+    let ring_col = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 58);
+    let inner_fill = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 36);
+    p.circle_stroke(c, 45.0, Stroke::new(1.4, ring_col));
+    p.circle_filled(c, 32.0, inner_fill);
+
+    // Crisp USB trident vector
+    let stroke = Stroke::new(2.4, accent);
+    let bottom = Pos2::new(c.x, c.y + 13.0);
+    let top = Pos2::new(c.x, c.y - 11.5);
+    // Main shaft
+    p.line_segment([bottom, top], stroke);
+    // Base circle
+    p.circle_filled(bottom, 3.6, accent);
+    // Top arrowhead
+    let arrow = vec![
+        Pos2::new(c.x, c.y - 16.5),
+        Pos2::new(c.x - 4.0, c.y - 10.5),
+        Pos2::new(c.x + 4.0, c.y - 10.5),
+    ];
+    p.add(egui::Shape::convex_polygon(arrow, accent, Stroke::NONE));
+
+    // Left branch (ends with circle)
+    let left_fork = Pos2::new(c.x, c.y + 4.5);
+    let left_mid = Pos2::new(c.x - 9.5, c.y - 1.5);
+    let left_tip = Pos2::new(c.x - 9.5, c.y - 6.0);
+    p.line_segment([left_fork, left_mid], stroke);
+    p.line_segment([left_mid, left_tip], stroke);
+    p.circle_filled(left_tip, 2.8, accent);
+
+    // Right branch (ends with square)
+    let right_fork = Pos2::new(c.x, c.y + 1.5);
+    let right_mid = Pos2::new(c.x + 9.5, c.y - 4.0);
+    let right_tip = Pos2::new(c.x + 9.5, c.y - 7.5);
+    p.line_segment([right_fork, right_mid], stroke);
+    p.line_segment([right_mid, right_tip], stroke);
+    p.rect_filled(
+        Rect::from_center_size(right_tip, Vec2::splat(5.0)),
+        Rounding::same(1.0),
+        accent,
+    );
+}
+
+/// Top-right header Globe button for switching language.
+pub fn draw_globe_button(ui: &mut egui::Ui, tooltip: &str) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
+    let p = ui.painter();
+    let c = rect.center();
+    if resp.hovered() {
+        p.circle_filled(c, 13.5, BG_CONTROL);
+    }
+    let col = if resp.hovered() { TEXT_PRIMARY } else { TEXT_SECONDARY };
+    let r = 8.5;
+    p.circle_stroke(c, r, Stroke::new(1.35, col));
+    // Equator
+    p.line_segment(
+        [Pos2::new(c.x - r, c.y), Pos2::new(c.x + r, c.y)],
+        Stroke::new(1.1, col),
+    );
+    // Vertical meridian
+    p.line_segment(
+        [Pos2::new(c.x, c.y - r), Pos2::new(c.x, c.y + r)],
+        Stroke::new(1.1, col),
+    );
+    // Subtle curved side meridians approximated by 2-segment arcs
+    for sign in [-1.0_f32, 1.0_f32] {
+        let top = Pos2::new(c.x, c.y - r);
+        let mid = Pos2::new(c.x + sign * r * 0.52, c.y);
+        let bot = Pos2::new(c.x, c.y + r);
+        p.line_segment([top, mid], Stroke::new(1.05, col));
+        p.line_segment([mid, bot], Stroke::new(1.05, col));
+    }
+    resp.on_hover_text(tooltip)
+}
+
+/// Top-right header Guide (?) button to reopen the onboarding guide.
+pub fn draw_help_button(ui: &mut egui::Ui, tooltip: &str) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
+    let p = ui.painter();
+    let c = rect.center();
+    if resp.hovered() {
+        p.circle_filled(c, 13.5, BG_CONTROL);
+    }
+    let col = if resp.hovered() { TEXT_PRIMARY } else { TEXT_SECONDARY };
+    p.circle_stroke(c, 8.5, Stroke::new(1.35, col));
+    p.text(
+        Pos2::new(c.x, c.y + 0.3),
+        egui::Align2::CENTER_CENTER,
+        "?",
+        egui::FontId::proportional(11.5),
+        col,
+    );
+    resp.on_hover_text(tooltip)
+}
+
+/// Renders one numbered step in the Welcome/Guide screen.
+/// - `Done`: green check circle, collapsed to a single compact row.
+/// - `Current`: purple-highlighted card, expanded with instruction + "Why:" line.
+/// - `Pending`: subtle card, shows circle + title + wrapped instruction + muted "Why:" line.
+pub fn guide_step_card(
+    ui: &mut egui::Ui,
+    number: u8,
+    status: GuideStepStatus,
+    title: &str,
+    desc: &str,
+    why_prefix: &str,
+    why: &str,
+) {
+    let (fill, border, pad_y) = match status {
+        GuideStepStatus::Current => (
+            Color32::from_rgb(28, 23, 45),
+            Stroke::new(1.2, ACCENT_PURPLE),
+            9.0,
+        ),
+        GuideStepStatus::Done => (
+            Color32::from_rgb(18, 24, 24),
+            Stroke::new(1.0, Color32::from_rgb(30, 62, 44)),
+            6.5,
+        ),
+        GuideStepStatus::Pending => (BG_CARD, Stroke::new(1.0, BORDER_CARD), 7.5),
+    };
+
+    egui::Frame::none()
+        .fill(fill)
+        .stroke(border)
+        .rounding(Rounding::same(10.0))
+        .inner_margin(egui::Margin::symmetric(12.0, pad_y))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_top(|ui| {
+                // Left circle badge
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
+                let p = ui.painter();
+                let c = rect.center();
+                match status {
+                    GuideStepStatus::Done => {
+                        p.circle_filled(c, 11.0, GREEN_DOT);
+                        draw_check(p, c, 4.8, BG_WINDOW);
+                    }
+                    GuideStepStatus::Current => {
+                        p.circle_filled(c, 11.0, ACCENT_PURPLE);
+                        p.text(
+                            c,
+                            egui::Align2::CENTER_CENTER,
+                            format!("{number}"),
+                            egui::FontId::proportional(12.5),
+                            Color32::WHITE,
+                        );
+                    }
+                    GuideStepStatus::Pending => {
+                        p.circle_filled(
+                            c,
+                            11.0,
+                            Color32::from_rgba_unmultiplied(139, 92, 246, 36),
+                        );
+                        p.circle_stroke(
+                            c,
+                            11.0,
+                            Stroke::new(1.0, Color32::from_rgba_unmultiplied(139, 92, 246, 95)),
+                        );
+                        p.text(
+                            c,
+                            egui::Align2::CENTER_CENTER,
+                            format!("{number}"),
+                            egui::FontId::proportional(12.0),
+                            ACCENT_PURPLE_SOFT,
+                        );
+                    }
+                }
+
+                ui.add_space(4.0);
+
+                ui.vertical(|ui| {
+                    ui.set_width(ui.available_width());
+                    ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
+
+                    let title_col = match status {
+                        GuideStepStatus::Done => Color32::from_rgb(166, 224, 186),
+                        GuideStepStatus::Current => TEXT_PRIMARY,
+                        GuideStepStatus::Pending => Color32::from_rgb(212, 212, 220),
+                    };
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(title).size(13.0).strong().color(title_col),
+                        )
+                        .wrap(),
+                    );
+
+                    if status != GuideStepStatus::Done {
+                        let desc_col = if status == GuideStepStatus::Current {
+                            Color32::from_rgb(206, 206, 218)
+                        } else {
+                            TEXT_SECONDARY
+                        };
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(desc).size(11.8).color(desc_col))
+                                .wrap(),
+                        );
+
+                        let why_col = if status == GuideStepStatus::Current {
+                            ACCENT_PURPLE_SOFT
+                        } else {
+                            TEXT_MUTED
+                        };
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(format!("{why_prefix} {why}"))
+                                    .size(11.2)
+                                    .italics()
+                                    .color(why_col),
+                            )
+                            .wrap(),
+                        );
+                    }
+                });
+            });
+        });
 }
 
 // --- Asset Loaders (embedded at compile time) ---

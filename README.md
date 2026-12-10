@@ -144,6 +144,24 @@ Saída: `client-android\app\build\outputs\apk\debug\app-debug.apk`
 
 ---
 
+## Idiomas
+
+O UsbWave detecta automaticamente o idioma do Windows na primeira abertura (com fallback para **English**) e permite trocar a qualquer momento pelo ícone de **globo** no canto superior direito da janela. Idiomas incluídos:
+
+- Português (Brasil), English, Español, Français, Deutsch, Italiano, Русский, 中文 (简体), 日本語 e 한국어.
+
+> **Aviso sobre traduções:** as traduções (além do português) foram geradas com auxílio de IA e podem conter imprecisões em nomes de menus regionais do Android. Correções e melhorias via **Pull Request** são muito bem-vindas!
+
+### Como adicionar um novo idioma
+
+1. Abra [server-windows/src/i18n.rs](server-windows/src/i18n.rs).
+2. Adicione uma nova variante no `enum Lang` e inclua-a em `Lang::ALL`, `Lang::native_name` e `Lang::from_code`.
+3. Adicione o bloco de tradução correspondente na função `t(lang, key)` cobrindo todas as chaves de `enum Key`.
+4. *(Se o idioma exigir fonte não latina/cirílica)* adicione o fallback de fonte do sistema em [server-windows/src/fonts.rs](server-windows/src/fonts.rs) (carregado de `C:\Windows\Fonts` em tempo de execução, sem embutir fontes no `.exe`).
+5. Compile com `cargo build --release` e abra um Pull Request.
+
+---
+
 ## Dependências de Terceiros
 
 | Biblioteca | Uso | Licença |
