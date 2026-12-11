@@ -1,9 +1,19 @@
 use std::collections::VecDeque;
+use std::os::windows::process::CommandExt;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use eframe::egui;
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, WPARAM};
+use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetWindowTextLengthW, GetWindowThreadProcessId, IsWindowVisible, PostMessageW,
+    SetForegroundWindow, ShowWindow, SW_HIDE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, WM_CLOSE,
+};
 
 use crate::i18n::{self, Key, Lang};
 
@@ -11,7 +21,6 @@ use crate::i18n::{self, Key, Lang};
 pub enum TrayAction {
     Show,
     ToggleConnect,
-    OpenLog,
     Quit,
 }
 
@@ -23,6 +32,9 @@ pub struct AppTray {
     log_item: MenuItem,
     quit_item: MenuItem,
     actions: Arc<Mutex<VecDeque<TrayAction>>>,
+    hwnd: Arc<AtomicIsize>,
+    pub hidden_to_tray: Arc<AtomicBool>,
+    pub allow_exit: Arc<AtomicBool>,
     last_lang: Lang,
     last_connected: bool,
     last_wants_connected: bool,
@@ -33,6 +45,72 @@ fn load_tray_icon() -> Option<Icon> {
     let img = image::load_from_memory(bytes).ok()?.into_rgba8();
     let resized = image::imageops::resize(&img, 32, 32, image::imageops::FilterType::Lanczos3);
     Icon::from_rgba(resized.into_raw(), 32, 32).ok()
+}
+
+pub fn open_logs_folder() {
+    let base = std::env::var("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("."))
+        .join("UsbWave");
+    let _ = std::fs::create_dir_all(&base);
+    let flow_log = base.join("flow_log.txt");
+    let target = if flow_log.exists() { flow_log } else { base };
+    let _ = Command::new("explorer.exe")
+        .arg(target)
+        .creation_flags(0x0800_0000)
+        .spawn();
+}
+
+struct EnumCtx {
+    pid: u32,
+    found: isize,
+}
+
+unsafe extern "system" fn enum_windows_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let ctx = &mut *(lparam as *mut EnumCtx);
+    let mut win_pid: u32 = 0;
+    GetWindowThreadProcessId(hwnd, &mut win_pid);
+    if win_pid == ctx.pid && IsWindowVisible(hwnd) != 0 && GetWindowTextLengthW(hwnd) > 0 {
+        ctx.found = hwnd as isize;
+        return 0; // stop enumeration
+    }
+    1
+}
+
+fn find_own_main_hwnd() -> isize {
+    let mut ctx = EnumCtx {
+        pid: unsafe { GetCurrentProcessId() },
+        found: 0,
+    };
+    unsafe {
+        EnumWindows(Some(enum_windows_cb), &mut ctx as *mut EnumCtx as LPARAM);
+    }
+    ctx.found
+}
+
+fn show_window_win32(hwnd_raw: isize, activate: bool) {
+    if hwnd_raw == 0 {
+        return;
+    }
+    let hwnd = hwnd_raw as HWND;
+    unsafe {
+        if activate {
+            ShowWindow(hwnd, SW_RESTORE);
+            ShowWindow(hwnd, SW_SHOW);
+            SetForegroundWindow(hwnd);
+        } else {
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        }
+    }
+}
+
+pub fn hide_window_win32(hwnd_raw: isize) {
+    if hwnd_raw == 0 {
+        return;
+    }
+    unsafe {
+        ShowWindow(hwnd_raw as HWND, SW_HIDE);
+    }
 }
 
 impl AppTray {
@@ -64,6 +142,9 @@ impl AppTray {
             .ok()?;
 
         let actions = Arc::new(Mutex::new(VecDeque::new()));
+        let hwnd = Arc::new(AtomicIsize::new(0));
+        let hidden_to_tray = Arc::new(AtomicBool::new(false));
+        let allow_exit = Arc::new(AtomicBool::new(false));
 
         let open_id = open_item.id().clone();
         let toggle_id = toggle_item.id().clone();
@@ -71,34 +152,50 @@ impl AppTray {
         let quit_id = quit_item.id().clone();
 
         let actions_menu = actions.clone();
+        let hwnd_menu = hwnd.clone();
+        let hidden_menu = hidden_to_tray.clone();
+        let allow_exit_menu = allow_exit.clone();
         let ctx_menu = ctx.clone();
         MenuEvent::set_event_handler(Some(move |ev: MenuEvent| {
-            let action = if ev.id == open_id {
-                Some(TrayAction::Show)
-            } else if ev.id == toggle_id {
-                Some(TrayAction::ToggleConnect)
-            } else if ev.id == log_id {
-                Some(TrayAction::OpenLog)
-            } else if ev.id == quit_id {
-                Some(TrayAction::Quit)
-            } else {
-                None
-            };
-
-            if let Some(act) = action {
+            let h = hwnd_menu.load(Ordering::SeqCst);
+            if ev.id == open_id {
+                hidden_menu.store(false, Ordering::SeqCst);
                 if let Ok(mut q) = actions_menu.lock() {
-                    q.push_back(act);
+                    q.push_back(TrayAction::Show);
                 }
-                if matches!(act, TrayAction::Show | TrayAction::Quit) {
-                    ctx_menu.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    ctx_menu.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                    ctx_menu.send_viewport_cmd(egui::ViewportCommand::Focus);
+                show_window_win32(h, true);
+                ctx_menu.request_repaint();
+            } else if ev.id == toggle_id {
+                if let Ok(mut q) = actions_menu.lock() {
+                    q.push_back(TrayAction::ToggleConnect);
+                }
+                // Wake eframe's update() loop if hidden (gui.rs will re-hide if still hidden_to_tray)
+                if hidden_menu.load(Ordering::SeqCst) {
+                    show_window_win32(h, false);
+                }
+                ctx_menu.request_repaint();
+            } else if ev.id == log_id {
+                // Works immediately even while window is hidden in tray
+                open_logs_folder();
+            } else if ev.id == quit_id {
+                allow_exit_menu.store(true, Ordering::SeqCst);
+                hidden_menu.store(false, Ordering::SeqCst);
+                if let Ok(mut q) = actions_menu.lock() {
+                    q.push_back(TrayAction::Quit);
+                }
+                if h != 0 {
+                    show_window_win32(h, false);
+                    unsafe {
+                        PostMessageW(h as HWND, WM_CLOSE, 0 as WPARAM, 0 as LPARAM);
+                    }
                 }
                 ctx_menu.request_repaint();
             }
         }));
 
         let actions_icon = actions.clone();
+        let hwnd_icon = hwnd.clone();
+        let hidden_icon = hidden_to_tray.clone();
         let ctx_icon = ctx.clone();
         TrayIconEvent::set_event_handler(Some(move |ev: TrayIconEvent| {
             let should_show = matches!(
@@ -113,12 +210,11 @@ impl AppTray {
                 }
             );
             if should_show {
+                hidden_icon.store(false, Ordering::SeqCst);
                 if let Ok(mut q) = actions_icon.lock() {
                     q.push_back(TrayAction::Show);
                 }
-                ctx_icon.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                ctx_icon.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-                ctx_icon.send_viewport_cmd(egui::ViewportCommand::Focus);
+                show_window_win32(hwnd_icon.load(Ordering::SeqCst), true);
                 ctx_icon.request_repaint();
             }
         }));
@@ -131,10 +227,47 @@ impl AppTray {
             log_item,
             quit_item,
             actions,
+            hwnd,
+            hidden_to_tray,
+            allow_exit,
             last_lang: lang,
             last_connected: false,
             last_wants_connected: false,
         })
+    }
+
+    /// Captures the main visible Win32 HWND once so the tray handler can show/hide/close directly.
+    pub fn ensure_hwnd_captured(&self) {
+        if self.hwnd.load(Ordering::Relaxed) == 0 {
+            let h = find_own_main_hwnd();
+            if h != 0 {
+                self.hwnd.store(h, Ordering::SeqCst);
+            }
+        }
+    }
+
+    pub fn hide_to_tray(&self) {
+        self.ensure_hwnd_captured();
+        self.hidden_to_tray.store(true, Ordering::SeqCst);
+        hide_window_win32(self.hwnd.load(Ordering::SeqCst));
+    }
+
+    pub fn rehide_if_hidden(&self) {
+        if self.hidden_to_tray.load(Ordering::SeqCst) {
+            hide_window_win32(self.hwnd.load(Ordering::SeqCst));
+        }
+    }
+
+    pub fn is_hidden(&self) -> bool {
+        self.hidden_to_tray.load(Ordering::SeqCst)
+    }
+
+    pub fn is_exit_allowed(&self) -> bool {
+        self.allow_exit.load(Ordering::SeqCst)
+    }
+
+    pub fn allow_exit_now(&self) {
+        self.allow_exit.store(true, Ordering::SeqCst);
     }
 
     pub fn sync(&mut self, lang: Lang, connected: bool, user_wants_connected: bool) {

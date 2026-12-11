@@ -1,7 +1,5 @@
 use std::collections::VecDeque;
-use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -123,8 +121,6 @@ pub struct AudioShareApp {
     guide_force_open: bool,
     guide_anim: GuideAnimState,
     tray: Option<AppTray>,
-    hidden_to_tray: bool,
-    allow_exit: bool,
     avatar_tex: Option<egui::TextureHandle>,
     ia_bar_history: VecDeque<f32>,
     last_bar_sample: Instant,
@@ -285,8 +281,6 @@ impl AudioShareApp {
             guide_force_open: false,
             guide_anim: GuideAnimState::new(GuideState::NoDevice),
             tray,
-            hidden_to_tray: false,
-            allow_exit: false,
             avatar_tex,
             ia_bar_history,
             last_bar_sample: Instant::now(),
@@ -863,20 +857,6 @@ impl AudioShareApp {
         }
     }
 
-    fn open_logs_folder() {
-        let base = std::env::var("APPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| PathBuf::from("."))
-            .join("UsbWave");
-        let _ = std::fs::create_dir_all(&base);
-        let flow_log = base.join("flow_log.txt");
-        let target = if flow_log.exists() { flow_log } else { base };
-        let _ = Command::new("explorer.exe")
-            .arg(target)
-            .creation_flags(0x0800_0000)
-            .spawn();
-    }
-
     fn handle_tray_actions(&mut self, ctx: &egui::Context) {
         let actions = match self.tray {
             Some(ref t) => t.drain_actions(),
@@ -888,8 +868,6 @@ impl AudioShareApp {
         for act in actions {
             match act {
                 TrayAction::Show => {
-                    self.hidden_to_tray = false;
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                 }
@@ -905,21 +883,26 @@ impl AudioShareApp {
                     };
                     if wants {
                         self.disconnect();
+                        if let Some(ref t) = self.tray {
+                            t.rehide_if_hidden();
+                        }
                     } else if let Some(serial) = ready_serial {
                         let pref = self.config.transport_mode;
                         self.connect_device(serial, pref);
+                        if let Some(ref t) = self.tray {
+                            t.rehide_if_hidden();
+                        }
                     } else {
-                        self.hidden_to_tray = false;
-                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                        if let Some(ref t) = self.tray {
+                            t.hidden_to_tray.store(false, Ordering::SeqCst);
+                        }
                         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                     }
                 }
-                TrayAction::OpenLog => {
-                    Self::open_logs_folder();
-                }
                 TrayAction::Quit => {
-                    self.allow_exit = true;
-                    self.hidden_to_tray = false;
+                    if let Some(ref t) = self.tray {
+                        t.allow_exit_now();
+                    }
                     self.disconnect();
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
@@ -1187,14 +1170,19 @@ impl Drop for AudioShareApp {
 impl eframe::App for AudioShareApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.stats.gui_repaint_active.store(true, Ordering::Relaxed);
+        if let Some(ref tray) = self.tray {
+            tray.ensure_hwnd_captured();
+        }
         self.handle_tray_actions(ctx);
         self.tick_state_machine();
 
-        // Intercept window close (X) -> hide to system tray instead of exiting, keeping audio streaming alive
-        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_exit && self.tray.is_some() {
+        // Intercept window close (X) -> hide to system tray via Win32 ShowWindow(SW_HIDE)
+        let exit_allowed = self.tray.as_ref().map(|t| t.is_exit_allowed()).unwrap_or(true);
+        if ctx.input(|i| i.viewport().close_requested()) && !exit_allowed {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-            self.hidden_to_tray = true;
+            if let Some(ref tray) = self.tray {
+                tray.hide_to_tray();
+            }
         }
 
         // Sync system tray tooltip & menu labels (only updates Win32 menu when state/lang changes)
@@ -1205,8 +1193,8 @@ impl eframe::App for AudioShareApp {
         }
 
         // While hidden in system tray, skip UI drawing completely to save 100% GPU/CPU
-        if self.hidden_to_tray && !self.allow_exit {
-            ctx.request_repaint_after(Duration::from_millis(500));
+        let is_hidden = self.tray.as_ref().map(|t| t.is_hidden()).unwrap_or(false);
+        if is_hidden && !exit_allowed {
             self.stats.gui_repaint_active.store(false, Ordering::Relaxed);
             return;
         }
@@ -1234,7 +1222,9 @@ impl eframe::App for AudioShareApp {
                         }
                         self.screenshot_path = None;
                         if self.shot_state_override.is_some() {
-                            self.allow_exit = true;
+                            if let Some(ref t) = self.tray {
+                                t.allow_exit_now();
+                            }
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
                     }
