@@ -201,6 +201,13 @@ pub enum Key {
 
     // Footer
     FooterText,
+
+    // System tray menu
+    TrayConnected,
+    TrayDisconnected,
+    TrayOpen,
+    TrayOpenLog,
+    TrayQuit,
 }
 
 pub fn t(lang: Lang, key: Key) -> &'static str {
@@ -307,7 +314,12 @@ pub fn t(lang: Lang, key: Key) -> &'static str {
             HistRxTitle => "RX Celular (ms, escala log)",
             HistTxTitle => "TX PC (ms, escala log)",
 
-            FooterText => "UsbWave v1.1 · Feito por dunkeltrolll",
+            FooterText => "UsbWave v1.2 · Feito por dunkeltrolll",
+            TrayConnected => "UsbWave — Conectado",
+            TrayDisconnected => "UsbWave — Desconectado",
+            TrayOpen => "Abrir UsbWave",
+            TrayOpenLog => "Abrir log",
+            TrayQuit => "Sair do UsbWave",
         },
 
         Lang::En => match key {
@@ -411,7 +423,12 @@ pub fn t(lang: Lang, key: Key) -> &'static str {
             HistRxTitle => "Phone RX (ms, log scale)",
             HistTxTitle => "PC TX (ms, log scale)",
 
-            FooterText => "UsbWave v1.1 · Made by dunkeltrolll",
+            FooterText => "UsbWave v1.2 · Made by dunkeltrolll",
+            TrayConnected => "UsbWave — Connected",
+            TrayDisconnected => "UsbWave — Disconnected",
+            TrayOpen => "Open UsbWave",
+            TrayOpenLog => "Open log",
+            TrayQuit => "Quit UsbWave",
         },
 
         Lang::Es => match key {
@@ -515,7 +532,12 @@ pub fn t(lang: Lang, key: Key) -> &'static str {
             HistRxTitle => "RX Móvil (ms, escala log)",
             HistTxTitle => "TX PC (ms, escala log)",
 
-            FooterText => "UsbWave v1.1 · Hecho por dunkeltrolll",
+            FooterText => "UsbWave v1.2 · Hecho por dunkeltrolll",
+            TrayConnected => "UsbWave — Conectado",
+            TrayDisconnected => "UsbWave — Desconectado",
+            TrayOpen => "Abrir UsbWave",
+            TrayOpenLog => "Abrir registro",
+            TrayQuit => "Salir de UsbWave",
         },
 
         Lang::Fr => match key {
@@ -619,7 +641,12 @@ pub fn t(lang: Lang, key: Key) -> &'static str {
             HistRxTitle => "RX Mobile (ms, échelle log)",
             HistTxTitle => "TX PC (ms, échelle log)",
 
-            FooterText => "UsbWave v1.1 · Fait par dunkeltrolll",
+            FooterText => "UsbWave v1.2 · Fait par dunkeltrolll",
+            TrayConnected => "UsbWave — Connecté",
+            TrayDisconnected => "UsbWave — Déconnecté",
+            TrayOpen => "Ouvrir UsbWave",
+            TrayOpenLog => "Ouvrir le journal",
+            TrayQuit => "Quitter UsbWave",
         },
 
         Lang::De => match key {
@@ -723,7 +750,12 @@ pub fn t(lang: Lang, key: Key) -> &'static str {
             HistRxTitle => "RX Handy (ms, log. Skala)",
             HistTxTitle => "TX PC (ms, log. Skala)",
 
-            FooterText => "UsbWave v1.1 · Erstellt von dunkeltrolll",
+            FooterText => "UsbWave v1.2 · Erstellt von dunkeltrolll",
+            TrayConnected => "UsbWave — Verbunden",
+            TrayDisconnected => "UsbWave — Getrennt",
+            TrayOpen => "UsbWave öffnen",
+            TrayOpenLog => "Protokoll öffnen",
+            TrayQuit => "UsbWave beenden",
         },
 
         Lang::It => match key {
@@ -827,7 +859,12 @@ pub fn t(lang: Lang, key: Key) -> &'static str {
             HistRxTitle => "RX Telefono (ms, scala log)",
             HistTxTitle => "TX PC (ms, scala log)",
 
-            FooterText => "UsbWave v1.1 · Creato da dunkeltrolll",
+            FooterText => "UsbWave v1.2 · Creato da dunkeltrolll",
+            TrayConnected => "UsbWave — Connesso",
+            TrayDisconnected => "UsbWave — Disconnesso",
+            TrayOpen => "Apri UsbWave",
+            TrayOpenLog => "Apri log",
+            TrayQuit => "Esci da UsbWave",
         },
 
         Lang::Ru => match key {
@@ -931,7 +968,12 @@ pub fn t(lang: Lang, key: Key) -> &'static str {
             HistRxTitle => "RX Телефон (мс, лог. шкала)",
             HistTxTitle => "TX ПК (мс, лог. шкала)",
 
-            FooterText => "UsbWave v1.1 · Автор: dunkeltrolll",
+            FooterText => "UsbWave v1.2 · Автор: dunkeltrolll",
+            TrayConnected => "UsbWave — Подключено",
+            TrayDisconnected => "UsbWave — Отключено",
+            TrayOpen => "Открыть UsbWave",
+            TrayOpenLog => "Открыть журнал",
+            TrayQuit => "Выйти из UsbWave",
         },
 
         Lang::ZhCn => match key {
@@ -1035,7 +1077,12 @@ pub fn t(lang: Lang, key: Key) -> &'static str {
             HistRxTitle => "手机 RX (ms，对数刻度)",
             HistTxTitle => "电脑 TX (ms，对数刻度)",
 
-            FooterText => "UsbWave v1.1 · 作者 dunkeltrolll",
+            FooterText => "UsbWave v1.2 · 作者 dunkeltrolll",
+            TrayConnected => "UsbWave — 已连接",
+            TrayDisconnected => "UsbWave — 未连接",
+            TrayOpen => "打开 UsbWave",
+            TrayOpenLog => "打开日志",
+            TrayQuit => "退出 UsbWave",
         },
 
         Lang::Ja => match key {
@@ -1139,7 +1186,12 @@ pub fn t(lang: Lang, key: Key) -> &'static str {
             HistRxTitle => "端末 RX (ms・対数スケール)",
             HistTxTitle => "PC TX (ms・対数スケール)",
 
-            FooterText => "UsbWave v1.1 · 制作 dunkeltrolll",
+            FooterText => "UsbWave v1.2 · 制作 dunkeltrolll",
+            TrayConnected => "UsbWave — 接続済み",
+            TrayDisconnected => "UsbWave — 未接続",
+            TrayOpen => "UsbWave を開く",
+            TrayOpenLog => "ログを開く",
+            TrayQuit => "UsbWave を終了",
         },
 
         Lang::Ko => match key {
@@ -1243,7 +1295,12 @@ pub fn t(lang: Lang, key: Key) -> &'static str {
             HistRxTitle => "기기 RX (ms, 로그 스케일)",
             HistTxTitle => "PC TX (ms, 로그 스케일)",
 
-            FooterText => "UsbWave v1.1 · 제작 dunkeltrolll",
+            FooterText => "UsbWave v1.2 · 제작 dunkeltrolll",
+            TrayConnected => "UsbWave — 연결됨",
+            TrayDisconnected => "UsbWave — 연결 해제됨",
+            TrayOpen => "UsbWave 열기",
+            TrayOpenLog => "로그 열기",
+            TrayQuit => "UsbWave 종료",
         },
     }
 }

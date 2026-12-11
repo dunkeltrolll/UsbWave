@@ -1,5 +1,7 @@
 use std::collections::VecDeque;
+use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
+use std::process::Command;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -19,6 +21,7 @@ use crate::network::NetworkServerHandle;
 use crate::protocol::{MAX_TARGET_BUFFER_MS, MIN_TARGET_BUFFER_MS};
 use crate::ring_queue::PacketQueue;
 use crate::stats::SharedStats;
+use crate::tray::{AppTray, TrayAction};
 use crate::ui_style::{
     self, BannerKind, StepDotState, ACCENT_PURPLE, ACCENT_PURPLE_HOVER, BG_CARD, BG_CONTROL,
     BORDER_CARD, BORDER_CONTROL, GREEN_BTN, RED_BTN, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
@@ -119,6 +122,9 @@ pub struct AudioShareApp {
     guide_skipped: bool,
     guide_force_open: bool,
     guide_anim: GuideAnimState,
+    tray: Option<AppTray>,
+    hidden_to_tray: bool,
+    allow_exit: bool,
     avatar_tex: Option<egui::TextureHandle>,
     ia_bar_history: VecDeque<f32>,
     last_bar_sample: Instant,
@@ -257,6 +263,12 @@ impl AudioShareApp {
             ia_bar_history.push_back(0.0);
         }
 
+        let tray = if std::env::var("USBWAVE_SCREENSHOT").is_ok() {
+            None
+        } else {
+            AppTray::new(&cc.egui_ctx, lang)
+        };
+
         Self {
             config,
             lang,
@@ -272,6 +284,9 @@ impl AudioShareApp {
             guide_skipped: false,
             guide_force_open: false,
             guide_anim: GuideAnimState::new(GuideState::NoDevice),
+            tray,
+            hidden_to_tray: false,
+            allow_exit: false,
             avatar_tex,
             ia_bar_history,
             last_bar_sample: Instant::now(),
@@ -848,6 +863,70 @@ impl AudioShareApp {
         }
     }
 
+    fn open_logs_folder() {
+        let base = std::env::var("APPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join("UsbWave");
+        let _ = std::fs::create_dir_all(&base);
+        let flow_log = base.join("flow_log.txt");
+        let target = if flow_log.exists() { flow_log } else { base };
+        let _ = Command::new("explorer.exe")
+            .arg(target)
+            .creation_flags(0x0800_0000)
+            .spawn();
+    }
+
+    fn handle_tray_actions(&mut self, ctx: &egui::Context) {
+        let actions = match self.tray {
+            Some(ref t) => t.drain_actions(),
+            None => return,
+        };
+        if actions.is_empty() {
+            return;
+        }
+        for act in actions {
+            match act {
+                TrayAction::Show => {
+                    self.hidden_to_tray = false;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                TrayAction::ToggleConnect => {
+                    let (wants, ready_serial) = {
+                        let st = self.ui_state.lock().unwrap();
+                        let ready = st
+                            .devices
+                            .iter()
+                            .find(|d| d.is_ready())
+                            .map(|d| d.serial.clone());
+                        (st.user_wants_connected, ready)
+                    };
+                    if wants {
+                        self.disconnect();
+                    } else if let Some(serial) = ready_serial {
+                        let pref = self.config.transport_mode;
+                        self.connect_device(serial, pref);
+                    } else {
+                        self.hidden_to_tray = false;
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    }
+                }
+                TrayAction::OpenLog => {
+                    Self::open_logs_folder();
+                }
+                TrayAction::Quit => {
+                    self.allow_exit = true;
+                    self.hidden_to_tray = false;
+                    self.disconnect();
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
+    }
+
     fn render_header(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, showing_guide: bool) {
         let lang = self.lang;
         let lang_popup_id = ui.make_persistent_id("lang_selector_popup");
@@ -1108,7 +1187,29 @@ impl Drop for AudioShareApp {
 impl eframe::App for AudioShareApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.stats.gui_repaint_active.store(true, Ordering::Relaxed);
+        self.handle_tray_actions(ctx);
         self.tick_state_machine();
+
+        // Intercept window close (X) -> hide to system tray instead of exiting, keeping audio streaming alive
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_exit && self.tray.is_some() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            self.hidden_to_tray = true;
+        }
+
+        // Sync system tray tooltip & menu labels (only updates Win32 menu when state/lang changes)
+        if let Some(ref mut tray) = self.tray {
+            let conn = self.stats.client_connected.load(Ordering::Relaxed);
+            let wants = self.ui_state.lock().unwrap().user_wants_connected;
+            tray.sync(self.lang, conn, wants);
+        }
+
+        // While hidden in system tray, skip UI drawing completely to save 100% GPU/CPU
+        if self.hidden_to_tray && !self.allow_exit {
+            ctx.request_repaint_after(Duration::from_millis(500));
+            self.stats.gui_repaint_active.store(false, Ordering::Relaxed);
+            return;
+        }
 
         // Optional automated 1:1 OpenGL screenshot capture when USBWAVE_SCREENSHOT env var is set
         if let Some(ref path) = self.screenshot_path.clone() {
@@ -1133,6 +1234,7 @@ impl eframe::App for AudioShareApp {
                         }
                         self.screenshot_path = None;
                         if self.shot_state_override.is_some() {
+                            self.allow_exit = true;
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
                     }

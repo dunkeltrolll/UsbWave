@@ -2,7 +2,7 @@
 ; Compiles from repo root or installer/: ISCC.exe installer\UsbWave.iss
 
 #define MyAppName "UsbWave"
-#define MyAppVersion "1.1.0"
+#define MyAppVersion "1.2.0"
 #define MyAppPublisher "dunkeltrolll"
 #define MyAppURL "https://github.com/dunkeltrolll/UsbWave"
 #define MyAppExeName "UsbWave.exe"
@@ -38,7 +38,7 @@ UsePreviousLanguage=no
 CloseApplications=yes
 CloseApplicationsFilter={#MyAppExeName}
 RestartApplications=no
-VersionInfoVersion=1.1.0.0
+VersionInfoVersion=1.2.0.0
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoProductName={#MyAppName}
 VersionInfoDescription=UsbWave Windows Installer

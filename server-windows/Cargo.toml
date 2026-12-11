@@ -1,11 +1,12 @@
 [package]
 name = "usbwave"
-version = "1.1.0"
+version = "1.2.0"
 edition = "2021"
 description = "UsbWave - Ultra-low latency Windows-to-Android USB audio streamer"
 
 [dependencies]
 eframe = "0.29"
+tray-icon = "0.19"
 image = { version = "0.25", default-features = false, features = ["png"] }
 wasapi = "0.16"
 rubato = "0.16"

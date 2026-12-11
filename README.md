@@ -60,14 +60,14 @@ WASAPI Loopback (Pro Audio)
 
 ### Método recomendado — Instalador Windows
 
-1. Acesse a aba **[Releases](https://github.com/dunkeltrolll/UsbWave/releases)** e baixe **`UsbWave-Setup-1.1.0.exe`**.
+1. Acesse a aba **[Releases](https://github.com/dunkeltrolll/UsbWave/releases)** e baixe **`UsbWave-Setup-1.2.0.exe`**.
 2. Execute o instalador e siga o assistente (disponível em 10 idiomas com detecção automática do Windows):
    - Instala `UsbWave.exe`, `UsbWave.apk` e `setup-adapter-privilege.ps1` em `Arquivos de Programas\UsbWave`, com atalhos no Menu Iniciar (e opcionalmente na Área de Trabalho).
    - **Download do `platform-tools` (`adb`):** durante a instalação, o assistente baixa automaticamente o pacote oficial do Google (`dl.google.com/android/repository/platform-tools-latest-windows.zip`) para a pasta do UsbWave (se o `adb` já estiver no `PATH`, a opção já vem desmarcada e pode ser pulada).
    - **Ativação automática do adaptador USB (opcional, marcada por padrão):** configura a tarefa agendada via `setup-adapter-privilege.ps1` para evitar avisos de UAC. Ao desinstalar, a tarefa é removida automaticamente.
    - Na última tela, se o celular já estiver conectado e autorizado, você pode marcar **"Instalar o app no celular agora"** e **"Abrir UsbWave"**.
 
-> **Aviso sobre Windows SmartScreen:** o instalador `UsbWave-Setup-1.1.0.exe` e o `UsbWave.exe` não possuem assinatura digital comercial. Na primeira execução, o SmartScreen pode exibir um alerta — clique em **"Mais informações" → "Executar assim mesmo"**. O `UsbWave.apk` distribuído no Release é assinado com chave de debug.
+> **Aviso sobre Windows SmartScreen:** o instalador `UsbWave-Setup-1.2.0.exe` e o `UsbWave.exe` não possuem assinatura digital comercial. Na primeira execução, o SmartScreen pode exibir um alerta — clique em **"Mais informações" → "Executar assim mesmo"**. O `UsbWave.apk` distribuído no Release é assinado com chave de debug.
 
 ### Instalação manual (versão portátil)
 

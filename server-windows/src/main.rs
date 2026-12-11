@@ -13,6 +13,7 @@ mod network;
 mod protocol;
 mod ring_queue;
 mod stats;
+mod tray;
 mod ui_style;
 
 use std::sync::Arc;
