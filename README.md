@@ -149,7 +149,7 @@ Saída: `client-android\app\build\outputs\apk\debug\app-debug.apk`
 - **Saída Bluetooth com atraso alto:** fones/caixas Bluetooth (A2DP) desativam o caminho de baixa latência do Android (`burst` sobe de ~5 ms para ~18–20 ms) e adicionam **100–250 ms** de codec. Use o **alto-falante** do celular ou **fone com fio (P2/USB)** para latência mínima.
 - **Ancoragem USB desligada:** o UsbWave tenta ativar via `adb`, mas muitos aparelhos exigem ativação manual nas configurações. Se não ativar em 10 s, o app cai em `ADB TCP` e exibe um botão para trocar para `Tethering UDP` assim que você ligar a Ancoragem USB.
 - **Adaptador USB desativado no Windows:** execute `setup-adapter-privilege.ps1` uma vez como Administrador ou ative o adaptador `Remote NDIS` manualmente em *Conexões de Rede*.
-- **Picotes no áudio:** confirme que está em `Tethering UDP` (não `ADB TCP`) e que **Alvo adaptativo** está ativado. Se usar tela apagada em sessões longas, ajuste no Android: *Configurações → Aplicativos → AudioShare USB → Bateria → Sem restrições*.
+- **Picotes no áudio:** confirme que está em `Tethering UDP` (não `ADB TCP`) e que **Alvo adaptativo** está ativado. Se usar tela apagada em sessões longas, ajuste no Android: *Configurações → Aplicativos → UsbWave → Bateria → Sem restrições*.
 
 ---
 

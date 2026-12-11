@@ -52,7 +52,7 @@ class MainActivity : Activity() {
         }
 
         val titleView = TextView(this).apply {
-            text = "AudioShare USB"
+            text = "UsbWave"
             textSize = 20f
             setTextColor(Color.parseColor("#AAAAAA"))
             gravity = Gravity.CENTER

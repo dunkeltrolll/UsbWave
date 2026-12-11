@@ -117,7 +117,7 @@ class AudioStreamService : Service() {
     private fun createNotificationChannel() {
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "AudioShare USB",
+            "UsbWave",
             NotificationManager.IMPORTANCE_LOW
         ).apply {
             description = "Recepção de áudio do PC via USB"
@@ -143,7 +143,7 @@ class AudioStreamService : Service() {
         )
 
         return Notification.Builder(this, CHANNEL_ID)
-            .setContentTitle("AudioShare USB")
+            .setContentTitle("UsbWave")
             .setContentText(statusText)
             .setSmallIcon(android.R.drawable.ic_lock_silent_mode_off)
             .setOngoing(true)
