@@ -325,18 +325,14 @@ pub fn draw_connection_scene(ui: &mut egui::Ui, state: GuideState, anim: &GuideA
             draw_usb_plug(p, plug_body_left, cable_y, ACCENT_PURPLE, false);
         }
         GuideState::Ready => {
-            // Smooth 400 ms fade from purple to glowing green
+            // Smooth 400 ms fade from purple to sleek glowing green thin cable
             let f = ease_out_cubic(t_change / 0.40);
             let cable_col = lerp_color(ACCENT_PURPLE, GREEN_DOT, f);
 
-            // Soft green glow behind thin cable
+            // Refined, subtle thin-cable glow (clean, not bulky)
             p.line_segment(
                 [Pos2::new(cable_start_x, cable_y), Pos2::new(cable_end_x, cable_y)],
-                Stroke::new(9.0_f32, with_alpha(cable_col, 0.14 * f)),
-            );
-            p.line_segment(
-                [Pos2::new(cable_start_x, cable_y), Pos2::new(cable_end_x, cable_y)],
-                Stroke::new(4.5_f32, with_alpha(cable_col, 0.30 * f)),
+                Stroke::new(5.5_f32, with_alpha(cable_col, 0.14 * f)),
             );
             p.line_segment(
                 [Pos2::new(cable_start_x, cable_y), Pos2::new(cable_end_x, cable_y)],
@@ -344,21 +340,46 @@ pub fn draw_connection_scene(ui: &mut egui::Ui, state: GuideState, anim: &GuideA
             );
             draw_usb_plug(p, plug_body_left, cable_y, cable_col, f > 0.3);
 
-            // 3 green sound arcs traveling from PC to phone in a 1.2 s loop
-            let travel_span = (plug_body_left - 8.0) - (cable_start_x + 8.0);
-            for i in 0..3 {
-                let phase = ((t_loop / 1.2) + i as f32 / 3.0).fract();
-                let arc_x = (cable_start_x + 8.0) + phase * travel_span;
-                // Smooth fade in & fade out near endpoints
-                let env = (phase * 4.5).min(1.0) * ((1.0 - phase) * 4.5).min(1.0);
-                let arc_col = with_alpha(GREEN_DOT, 0.85 * env * f.max(0.4));
+            // Smooth luminous data pulse gliding along the thin cable (1.2 s loop)
+            let span = (cable_end_x - cable_start_x).max(20.0);
+            let phase = (t_loop / 1.2).fract();
+            let head_x = cable_start_x + phase * span;
+            let tail_len = 44.0_f32;
+            let mint = Color32::from_rgb(134, 239, 172); // bright mint highlight
+            for s in 0..8 {
+                let frac0 = s as f32 / 8.0;
+                let frac1 = (s + 1) as f32 / 8.0;
+                let x0 = (head_x - tail_len * (1.0 - frac0)).clamp(cable_start_x, cable_end_x);
+                let x1 = (head_x - tail_len * (1.0 - frac1)).clamp(cable_start_x, cable_end_x);
+                if x1 > x0 {
+                    let env = (phase * 5.0).min(1.0) * ((1.0 - phase) * 5.0).min(1.0);
+                    let a = frac1 * frac1 * 0.90 * env * f.max(0.3);
+                    p.line_segment(
+                        [Pos2::new(x0, cable_y), Pos2::new(x1, cable_y)],
+                        Stroke::new(2.8_f32, with_alpha(mint, a)),
+                    );
+                }
+            }
+            // Crisp soft head dot on the pulse
+            let env = (phase * 5.0).min(1.0) * ((1.0 - phase) * 5.0).min(1.0);
+            if env > 0.05 {
+                let hx = head_x.clamp(cable_start_x + 2.0, cable_end_x - 2.0);
+                p.circle_filled(Pos2::new(hx, cable_y), 4.5, with_alpha(mint, 0.28 * env * f));
+                p.circle_filled(Pos2::new(hx, cable_y), 2.1, with_alpha(Color32::WHITE, 0.85 * env * f));
+            }
+
+            // Concentric green sound arcs radiating cleanly from the monitor side
+            let mon_arc_origin = Pos2::new(mon_rect.right() - 2.0, cable_y);
+            for i in 0..2 {
+                let r_arc = 11.0 + i as f32 * 6.5;
+                let wave_pulse = 0.45 + 0.55 * (((t_loop / 1.2) - i as f32 * 0.22) * TAU).sin().max(0.0);
                 draw_arc(
                     p,
-                    Pos2::new(arc_x - 8.0, cable_y),
-                    13.0,
-                    -0.72,
-                    0.72,
-                    Stroke::new(2.0_f32, arc_col),
+                    mon_arc_origin,
+                    r_arc,
+                    -0.62,
+                    0.62,
+                    Stroke::new(1.7_f32, with_alpha(GREEN_DOT, 0.78 * wave_pulse * f)),
                 );
             }
         }

@@ -485,7 +485,7 @@ pub fn vu_meter_bar(ui: &mut egui::Ui, level_pct: u32, in_silence: bool, silence
     }
 }
 
-/// Top-right header Globe button for switching language.
+/// Top-right header Globe button (smooth Earth wireframe with curved meridians & parallels).
 pub fn draw_globe_button(ui: &mut egui::Ui, tooltip: &str) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
     let p = ui.painter();
@@ -494,23 +494,38 @@ pub fn draw_globe_button(ui: &mut egui::Ui, tooltip: &str) -> egui::Response {
         p.circle_filled(c, 13.5, BG_CONTROL);
     }
     let col = if resp.hovered() { TEXT_PRIMARY } else { TEXT_SECONDARY };
-    let r = 8.5;
+    let r = 8.5_f32;
+    let thin = Stroke::new(1.1_f32, col);
+
+    // Outer Earth circle
     p.circle_stroke(c, r, Stroke::new(1.35_f32, col));
-    p.line_segment(
-        [Pos2::new(c.x - r, c.y), Pos2::new(c.x + r, c.y)],
-        Stroke::new(1.1_f32, col),
-    );
-    p.line_segment(
-        [Pos2::new(c.x, c.y - r), Pos2::new(c.x, c.y + r)],
-        Stroke::new(1.1_f32, col),
-    );
-    for sign in [-1.0_f32, 1.0_f32] {
-        let top = Pos2::new(c.x, c.y - r);
-        let mid = Pos2::new(c.x + sign * r * 0.52, c.y);
-        let bot = Pos2::new(c.x, c.y + r);
-        p.line_segment([top, mid], Stroke::new(1.05_f32, col));
-        p.line_segment([mid, bot], Stroke::new(1.05_f32, col));
+
+    // Smooth curved ellipse meridian (left & right arcs using 24 points)
+    let steps = 24;
+    let rx = r * 0.48;
+    let mut meridian = Vec::with_capacity(steps + 1);
+    for i in 0..=steps {
+        let a = (i as f32 / steps as f32) * std::f32::consts::TAU;
+        meridian.push(Pos2::new(c.x + a.cos() * rx, c.y + a.sin() * r));
     }
+    p.add(egui::Shape::line(meridian, thin));
+
+    // Equator + upper & lower latitude parallels clipped to the sphere
+    p.line_segment([Pos2::new(c.x - r, c.y), Pos2::new(c.x + r, c.y)], thin);
+    for sign in [-1.0_f32, 1.0_f32] {
+        let y_off = sign * r * 0.46;
+        let half_w = (r * r - y_off * y_off).sqrt();
+        let mut lat = Vec::with_capacity(11);
+        for i in 0..=10 {
+            let t = -1.0 + 2.0 * (i as f32 / 10.0);
+            let x = c.x + t * half_w;
+            // Subtle perspective curve toward the poles
+            let bow = sign * (1.0 - t * t) * 1.15;
+            lat.push(Pos2::new(x, c.y + y_off + bow));
+        }
+        p.add(egui::Shape::line(lat, thin));
+    }
+
     resp.on_hover_text(tooltip)
 }
 
