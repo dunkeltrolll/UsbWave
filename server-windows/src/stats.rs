@@ -1,4 +1,5 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::Mutex;
 
 pub struct SharedStats {
     pub client_connected: AtomicBool,
@@ -26,6 +27,12 @@ pub struct SharedStats {
     pub target_version: AtomicU32,
     pub auto_adapt_enabled: AtomicBool,
     pub auto_adapt_version: AtomicU32,
+    pub gain_pct: AtomicU32,
+    pub silence_power_save: AtomicBool,
+    pub capture_device_version: AtomicU32,
+    pub capture_device_name: Mutex<Option<String>>,
+    pub audio_level_pct: AtomicU32,
+    pub in_silence_sleep: AtomicBool,
 
     /// Telemetry reported by Android client (STS3)
     pub phone_buffer_us: AtomicU32,
@@ -71,6 +78,12 @@ impl SharedStats {
             target_version: AtomicU32::new(0),
             auto_adapt_enabled: AtomicBool::new(auto_adapt),
             auto_adapt_version: AtomicU32::new(0),
+            gain_pct: AtomicU32::new(100),
+            silence_power_save: AtomicBool::new(true),
+            capture_device_version: AtomicU32::new(0),
+            capture_device_name: Mutex::new(None),
+            audio_level_pct: AtomicU32::new(0),
+            in_silence_sleep: AtomicBool::new(false),
             phone_buffer_us: AtomicU32::new(0),
             phone_target_us: AtomicU32::new((initial_target_ms as u32) * 1000),
             phone_output_latency_us: AtomicU32::new(0),
@@ -100,6 +113,13 @@ impl SharedStats {
     pub fn set_auto_adapt(&self, enabled: bool) {
         self.auto_adapt_enabled.store(enabled, Ordering::Relaxed);
         self.auto_adapt_version.fetch_add(1, Ordering::Release);
+    }
+
+    pub fn set_capture_device(&self, name: Option<String>) {
+        if let Ok(mut guard) = self.capture_device_name.lock() {
+            *guard = name;
+        }
+        self.capture_device_version.fetch_add(1, Ordering::Release);
     }
 
     pub fn reset_session(&self) {
@@ -132,6 +152,8 @@ impl SharedStats {
         }
         self.phone_oboe_burst_frames.store(0, Ordering::Relaxed);
         self.phone_oboe_flags.store(0, Ordering::Relaxed);
+        self.audio_level_pct.store(0, Ordering::Relaxed);
+        self.in_silence_sleep.store(false, Ordering::Relaxed);
     }
 
     pub fn estimated_e2e_latency_ms(&self) -> f32 {

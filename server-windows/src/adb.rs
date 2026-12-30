@@ -6,6 +6,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub const ANDROID_PACKAGE: &str = "com.audioshare.usb";
 pub const ANDROID_SERVICE: &str = "com.audioshare.usb/.AudioStreamService";
 pub const ANDROID_ACTIVITY: &str = "com.audioshare.usb/.MainActivity";
+pub const EXPECTED_APK_VERSION_CODE: u32 = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdbDevice {
@@ -15,6 +16,7 @@ pub struct AdbDevice {
 }
 
 impl AdbDevice {
+    #[allow(dead_code)]
     pub fn display_name(&self) -> String {
         if self.model.is_empty() {
             self.serial.clone()
@@ -219,14 +221,43 @@ pub fn is_app_installed(adb_path: &Path, serial: &str) -> bool {
     }
 }
 
+pub fn installed_apk_version_code(adb_path: &Path, serial: &str) -> Option<u32> {
+    let out = run_adb(
+        adb_path,
+        &["-s", serial, "shell", "dumpsys", "package", ANDROID_PACKAGE],
+    )
+    .ok()?;
+    for line in out.lines() {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("versionCode=") {
+            if let Some(num_str) = rest.split_whitespace().next() {
+                if let Ok(v) = num_str.parse::<u32>() {
+                    return Some(v);
+                }
+            }
+        }
+    }
+    None
+}
+
 pub fn install_apk_if_needed(adb_path: &Path, serial: &str) -> Result<bool, String> {
     let installed = is_app_installed(adb_path, serial);
     if installed {
+        let current_ver = installed_apk_version_code(adb_path, serial).unwrap_or(0);
+        if current_ver >= EXPECTED_APK_VERSION_CODE {
+            return Ok(false);
+        }
+        // Installed APK is older than expected: update automatically if local APK is available
+        if let Some(apk) = find_apk() {
+            let apk_str = apk.to_string_lossy().to_string();
+            let _ = run_adb(adb_path, &["-s", serial, "install", "-r", &apk_str]);
+            return Ok(true);
+        }
         return Ok(false);
     }
     let Some(apk) = find_apk() else {
         return Err(
-            "App Android não instalado e APK não encontrado (compile client-android ou coloque app-debug.apk na pasta do servidor)."
+            "App Android não instalado e APK não encontrado (compile client-android ou coloque UsbWave.apk na pasta do servidor)."
                 .to_string(),
         );
     };

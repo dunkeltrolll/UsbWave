@@ -142,12 +142,33 @@ class AudioStreamService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
+        val stopIntent = Intent(this, AudioStreamService::class.java).apply {
+            action = ACTION_STOP
+        }
+        val stopPendingIntent = PendingIntent.getService(
+            this,
+            1,
+            stopIntent,
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val stopLabel = if (java.util.Locale.getDefault().language.equals("pt", ignoreCase = true)) {
+            "Parar"
+        } else {
+            "Stop"
+        }
+        val stopAction = Notification.Action.Builder(
+            null,
+            stopLabel,
+            stopPendingIntent
+        ).build()
+
         return Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("UsbWave")
             .setContentText(statusText)
             .setSmallIcon(android.R.drawable.ic_lock_silent_mode_off)
             .setOngoing(true)
             .setContentIntent(pendingIntent)
+            .addAction(stopAction)
             .build()
     }
 }

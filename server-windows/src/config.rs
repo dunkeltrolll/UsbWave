@@ -15,16 +15,24 @@ fn default_tether_ip() -> String {
     "192.168.42.129".to_string()
 }
 
+fn default_auto_adapt() -> bool {
+    true
+}
+
+fn default_gain_pct() -> u16 {
+    100
+}
+
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum TransportMode {
     AdbReverse,
     UsbTethering,
     #[default]
     UsbTetheringUdp,
-}
-
-fn default_auto_adapt() -> bool {
-    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -42,6 +50,18 @@ pub struct AppConfig {
     pub tether_ip: String,
     #[serde(default)]
     pub language: Option<Lang>,
+    /// Optional friendly name of Windows render device to capture via WASAPI loopback (`None` = default).
+    #[serde(default)]
+    pub capture_device: Option<String>,
+    /// Stream gain percentage (0..=150, default 100%).
+    #[serde(default = "default_gain_pct")]
+    pub gain_pct: u16,
+    /// Pause PCM transmission during prolonged silence (keep-alive every 500 ms) to save phone battery.
+    #[serde(default = "default_true")]
+    pub silence_power_save: bool,
+    /// Check GitHub Releases once on startup for newer versions (no telemetry).
+    #[serde(default = "default_true")]
+    pub check_updates: bool,
 }
 
 impl Default for AppConfig {
@@ -55,6 +75,10 @@ impl Default for AppConfig {
             transport_mode: TransportMode::UsbTetheringUdp,
             tether_ip: default_tether_ip(),
             language: None,
+            capture_device: None,
+            gain_pct: 100,
+            silence_power_save: true,
+            check_updates: true,
         }
     }
 }
@@ -81,6 +105,7 @@ impl AppConfig {
                 cfg.target_buffer_ms = cfg
                     .target_buffer_ms
                     .clamp(MIN_TARGET_BUFFER_MS, MAX_TARGET_BUFFER_MS);
+                cfg.gain_pct = cfg.gain_pct.min(150);
                 cfg
             }
             Err(_) => Self::default(),

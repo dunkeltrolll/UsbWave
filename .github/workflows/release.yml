@@ -1,0 +1,77 @@
+name: Release UsbWave
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Build Windows Server (release)
+        working-directory: server-windows
+        run: cargo build --release
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Android SDK & NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android NDK 28.2.13676358 and CMake 3.22.1
+        shell: pwsh
+        run: |
+          $sdkmanager = "$env:ANDROID_HOME\cmdline-tools\latest\bin\sdkmanager.bat"
+          & $sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358" "cmake;3.22.1"
+
+      - name: Build Android APK
+        working-directory: client-android
+        run: .\gradlew.bat assembleDebug
+
+      - name: Install Inno Setup & Build Installer
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          & $iscc "installer\UsbWave.iss"
+          Copy-Item "server-windows\target\release\usbwave.exe" "dist\UsbWave.exe" -Force
+          Copy-Item "client-android\app\build\outputs\apk\debug\app-debug.apk" "dist\UsbWave.apk" -Force
+
+      - name: Compute SHA256 & Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $setup = (Get-ChildItem "dist\UsbWave-Setup-*.exe" | Select-Object -First 1).FullName
+          $exe = "dist\UsbWave.exe"
+          $apk = "dist\UsbWave.apk"
+          $hSetup = (Get-FileHash $setup -Algorithm SHA256).Hash
+          $hExe = (Get-FileHash $exe -Algorithm SHA256).Hash
+          $hApk = (Get-FileHash $apk -Algorithm SHA256).Hash
+          $notes = @"
+          ## UsbWave $tag
+
+          ### Arquivos e SHA256
+          | Arquivo | SHA256 |
+          | :--- | :--- |
+          | ``$(Split-Path $setup -Leaf)`` | ``$hSetup`` |
+          | ``UsbWave.exe`` | ``$hExe`` |
+          | ``UsbWave.apk`` | ``$hApk`` |
+          "@
+          gh release create $tag $setup $exe $apk --title "UsbWave $tag" --notes $notes

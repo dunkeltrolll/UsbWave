@@ -2,7 +2,7 @@
 ; Compiles from repo root or installer/: ISCC.exe installer\UsbWave.iss
 
 #define MyAppName "UsbWave"
-#define MyAppVersion "1.2.0"
+#define MyAppVersion "1.3.0"
 #define MyAppPublisher "dunkeltrolll"
 #define MyAppURL "https://github.com/dunkeltrolll/UsbWave"
 #define MyAppExeName "UsbWave.exe"
@@ -38,7 +38,7 @@ UsePreviousLanguage=no
 CloseApplications=yes
 CloseApplicationsFilter={#MyAppExeName}
 RestartApplications=no
-VersionInfoVersion=1.2.0.0
+VersionInfoVersion=1.3.0.0
 VersionInfoCompany={#MyAppPublisher}
 VersionInfoProductName={#MyAppName}
 VersionInfoDescription=UsbWave Windows Installer
@@ -59,6 +59,7 @@ Name: "korean"; MessagesFile: "compiler:Languages\Korean.isl"
 ; --- Português (Brasil) ---
 brazilianportuguese.TaskDownloadAdb=Baixar Android Platform-Tools (adb) oficial do Google
 brazilianportuguese.TaskAdapterPriv=Configurar ativação automática do adaptador USB (sem UAC)
+brazilianportuguese.TaskAutoStart=Iniciar minimizado na bandeja com o Windows
 brazilianportuguese.RunInstallApk=Instalar o app no celular agora
 brazilianportuguese.RunLaunchApp=Abrir UsbWave
 brazilianportuguese.DownloadTitle=Baixando Android Platform-Tools (adb)
@@ -70,6 +71,7 @@ brazilianportuguese.UninstallConfigPrompt=Deseja apagar também as configuraçõ
 ; --- English ---
 english.TaskDownloadAdb=Download official Google Android Platform-Tools (adb)
 english.TaskAdapterPriv=Configure automatic USB adapter activation (no UAC prompt)
+english.TaskAutoStart=Start minimized to tray with Windows
 english.RunInstallApk=Install the app on the phone now
 english.RunLaunchApp=Launch UsbWave
 english.DownloadTitle=Downloading Android Platform-Tools (adb)
@@ -81,6 +83,7 @@ english.UninstallConfigPrompt=Do you also want to remove saved settings in %APPD
 ; --- Español ---
 spanish.TaskDownloadAdb=Descargar Android Platform-Tools (adb) oficial de Google
 spanish.TaskAdapterPriv=Configurar activación automática del adaptador USB (sin UAC)
+spanish.TaskAutoStart=Iniciar minimizado en la bandeja con Windows
 spanish.RunInstallApk=Instalar la app en el teléfono ahora
 spanish.RunLaunchApp=Abrir UsbWave
 spanish.DownloadTitle=Descargando Android Platform-Tools (adb)
@@ -92,6 +95,7 @@ spanish.UninstallConfigPrompt=¿Deseas eliminar también la configuración guard
 ; --- Français ---
 french.TaskDownloadAdb=Télécharger Android Platform-Tools (adb) officiel de Google
 french.TaskAdapterPriv=Configurer l'activation automatique de l'adaptateur USB (sans UAC)
+french.TaskAutoStart=Démarrer réduit dans la zone de notification avec Windows
 french.RunInstallApk=Installer l'application sur le téléphone maintenant
 french.RunLaunchApp=Ouvrir UsbWave
 french.DownloadTitle=Téléchargement d'Android Platform-Tools (adb)
@@ -103,6 +107,7 @@ french.UninstallConfigPrompt=Voulez-vous également supprimer les paramètres en
 ; --- Deutsch ---
 german.TaskDownloadAdb=Offizielle Google Android Platform-Tools (adb) herunterladen
 german.TaskAdapterPriv=Automatische USB-Adapter-Aktivierung einrichten (ohne UAC)
+german.TaskAutoStart=Minimiert im Infobereich mit Windows starten
 german.RunInstallApk=App jetzt auf dem Smartphone installieren
 german.RunLaunchApp=UsbWave starten
 german.DownloadTitle=Android Platform-Tools (adb) werden heruntergeladen
@@ -114,6 +119,7 @@ german.UninstallConfigPrompt=Möchten Sie auch die gespeicherten Einstellungen i
 ; --- Italiano ---
 italian.TaskDownloadAdb=Scarica Android Platform-Tools (adb) ufficiale di Google
 italian.TaskAdapterPriv=Configura attivazione automatica adattatore USB (senza UAC)
+italian.TaskAutoStart=Avvia ridotto nell'area di notifica con Windows
 italian.RunInstallApk=Installa l'app sul telefono ora
 italian.RunLaunchApp=Apri UsbWave
 italian.DownloadTitle=Download di Android Platform-Tools (adb)
@@ -125,6 +131,7 @@ italian.UninstallConfigPrompt=Vuoi eliminare anche le impostazioni salvate in %A
 ; --- Русский ---
 russian.TaskDownloadAdb=Скачать официальный Google Android Platform-Tools (adb)
 russian.TaskAdapterPriv=Настроить автоактивацию USB-адаптера (без UAC)
+russian.TaskAutoStart=Запускать свёрнутым в трей вместе с Windows
 russian.RunInstallApk=Установить приложение на телефон сейчас
 russian.RunLaunchApp=Запустить UsbWave
 russian.DownloadTitle=Загрузка Android Platform-Tools (adb)
@@ -136,6 +143,7 @@ russian.UninstallConfigPrompt=Удалить также сохранённые �
 ; --- 中文 (简体) ---
 chinesesimplified.TaskDownloadAdb=下载 Google 官方 Android Platform-Tools (adb)
 chinesesimplified.TaskAdapterPriv=配置 USB 网卡自动启用（免 UAC 提示）
+chinesesimplified.TaskAutoStart=随 Windows 启动并最小化到托盘
 chinesesimplified.RunInstallApk=立即在手机上安装应用
 chinesesimplified.RunLaunchApp=启动 UsbWave
 chinesesimplified.DownloadTitle=正在下载 Android Platform-Tools (adb)
@@ -147,6 +155,7 @@ chinesesimplified.UninstallConfigPrompt=是否同时删除保存在 %APPDATA%\Us
 ; --- 日本語 ---
 japanese.TaskDownloadAdb=Google 公式 Android Platform-Tools (adb) をダウンロード
 japanese.TaskAdapterPriv=USB アダプターの自動有効化を設定（UAC なし）
+japanese.TaskAutoStart=Windows 起動時にトレイへ最小化して開始
 japanese.RunInstallApk=今すぐスマホにアプリをインストール
 japanese.RunLaunchApp=UsbWave を起動
 japanese.DownloadTitle=Android Platform-Tools (adb) をダウンロード中
@@ -158,6 +167,7 @@ japanese.UninstallConfigPrompt=%APPDATA%\UsbWave に保存された設定も削�
 ; --- 한국어 ---
 korean.TaskDownloadAdb=Google 공식 Android Platform-Tools (adb) 다운로드
 korean.TaskAdapterPriv=USB 어댑터 자동 활성화 설정 (UAC 없이)
+korean.TaskAutoStart=Windows 시작 시 트레이로 최소화 실행
 korean.RunInstallApk=지금 휴대폰에 앱 설치
 korean.RunLaunchApp=UsbWave 실행
 korean.DownloadTitle=Android Platform-Tools (adb) 다운로드 중
@@ -170,6 +180,10 @@ korean.UninstallConfigPrompt=%APPDATA%\UsbWave에 저장된 설정도 삭제할�
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 Name: "downloadadb"; Description: "{cm:TaskDownloadAdb}"; Check: ShouldOfferAdbDownload
 Name: "adapterpriv"; Description: "{cm:TaskAdapterPriv}"
+Name: "autostart"; Description: "{cm:TaskAutoStart}"; Flags: unchecked
+
+[Registry]
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "UsbWave"; ValueData: """{app}\{#MyAppExeName}"" --minimized"; Flags: uninsdeletevalue; Tasks: autostart
 
 [Files]
 Source: "..\server-windows\target\release\usbwave.exe"; DestDir: "{app}"; DestName: "{#MyAppExeName}"; Flags: ignoreversion

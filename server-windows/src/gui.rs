@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Color32, Pos2, Rounding, Sense, Stroke, Vec2};
 
 use crate::adb::{self, AdbDevice, AudioRouteInfo, AudioRouteKind};
-use crate::audio::AudioCaptureHandle;
+use crate::audio::{self, AudioCaptureHandle};
+use crate::autostart;
 use crate::config::{AppConfig, TransportMode};
 use crate::diag_log;
 use crate::fonts;
@@ -24,6 +25,7 @@ use crate::ui_style::{
     self, BannerKind, StepDotState, ACCENT_PURPLE, ACCENT_PURPLE_HOVER, BG_CARD, BG_CONTROL,
     BORDER_CARD, BORDER_CONTROL, GREEN_BTN, RED_BTN, TEXT_MUTED, TEXT_PRIMARY, TEXT_SECONDARY,
 };
+use crate::update_check::{self, UpdateInfo};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ConnectionPhase {
@@ -121,6 +123,9 @@ pub struct AudioShareApp {
     guide_force_open: bool,
     guide_anim: GuideAnimState,
     tray: Option<AppTray>,
+    start_with_windows: bool,
+    render_devices: Vec<String>,
+    update_available: Arc<Mutex<Option<UpdateInfo>>>,
     avatar_tex: Option<egui::TextureHandle>,
     ia_bar_history: VecDeque<f32>,
     last_bar_sample: Instant,
@@ -131,7 +136,7 @@ pub struct AudioShareApp {
 }
 
 impl AudioShareApp {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, start_minimized: bool) -> Self {
         let mut config = AppConfig::load();
 
         // Determine initial language: QA override -> saved config -> Windows locale -> English
@@ -164,6 +169,13 @@ impl AudioShareApp {
         };
 
         let stats = Arc::new(SharedStats::new(config.target_buffer_ms, config.auto_adapt));
+        stats
+            .gain_pct
+            .store(config.gain_pct as u32, Ordering::Relaxed);
+        stats
+            .silence_power_save
+            .store(config.silence_power_save, Ordering::Relaxed);
+        stats.set_capture_device(config.capture_device.clone());
         let queue = Arc::new(PacketQueue::new(12));
         let adb_path = adb::find_adb();
         let avatar_tex = ui_style::load_circular_avatar(&cc.egui_ctx);
@@ -262,8 +274,21 @@ impl AudioShareApp {
         let tray = if std::env::var("USBWAVE_SCREENSHOT").is_ok() {
             None
         } else {
-            AppTray::new(&cc.egui_ctx, lang)
+            let t = AppTray::new(&cc.egui_ctx, lang);
+            if start_minimized {
+                if let Some(ref tr) = t {
+                    tr.hidden_to_tray.store(true, Ordering::SeqCst);
+                }
+            }
+            t
         };
+
+        let start_with_windows = autostart::is_enabled();
+        let render_devices = audio::list_render_devices();
+        let update_available = Arc::new(Mutex::new(None));
+        if config.check_updates && std::env::var("USBWAVE_SCREENSHOT").is_err() {
+            update_check::spawn_check(update_available.clone());
+        }
 
         Self {
             config,
@@ -281,6 +306,9 @@ impl AudioShareApp {
             guide_force_open: false,
             guide_anim: GuideAnimState::new(GuideState::NoDevice),
             tray,
+            start_with_windows,
+            render_devices,
+            update_available,
             avatar_tex,
             ia_bar_history,
             last_bar_sample: Instant::now(),
@@ -1367,6 +1395,43 @@ impl eframe::App for AudioShareApp {
                 }
 
                 // 2. STATUS / ALERT BANNERS
+                if let Some(upd) = self.update_available.lock().ok().and_then(|g| g.clone()) {
+                    egui::Frame::none()
+                        .fill(Color32::from_rgb(28, 22, 48))
+                        .stroke(Stroke::new(1.0_f32, ACCENT_PURPLE))
+                        .rounding(Rounding::same(8.0))
+                        .inner_margin(egui::Margin::symmetric(12.0, 6.0))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "{} {}",
+                                        i18n::t(lang, Key::BannerUpdateAvailable),
+                                        upd.latest_tag
+                                    ))
+                                    .size(12.0)
+                                    .color(TEXT_PRIMARY),
+                                );
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    let link = ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new("GitHub")
+                                                .size(12.0)
+                                                .strong()
+                                                .color(ui_style::ACCENT_PURPLE_SOFT)
+                                                .underline(),
+                                        )
+                                        .sense(Sense::click()),
+                                    );
+                                    if link.clicked() {
+                                        ctx.open_url(egui::OpenUrl::new_tab(&upd.release_url));
+                                    }
+                                });
+                            });
+                        });
+                }
+
                 if adb_path.is_none() {
                     ui_style::banner(ui, BannerKind::Error, i18n::t(lang, Key::BannerAdbMissing));
                 }
@@ -1428,6 +1493,16 @@ impl eframe::App for AudioShareApp {
                         });
                     }
                 }
+
+                // Scrollable main content so all controls fit cleanly on any screen height
+                let footer_reserve = 28.0;
+                let max_main_h = (ui.available_height() - footer_reserve).max(200.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("main_scroll")
+                    .max_height(max_main_h)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(8.0, 7.0);
 
                 // 3. CARD 1 — DEVICE
                 ui_style::card(ui, |ui| {
@@ -1828,6 +1903,111 @@ impl eframe::App for AudioShareApp {
                         self.config.save();
                         self.stats.set_auto_adapt(adapt);
                     }
+
+                    ui.add_space(4.0);
+
+                    // Windows capture device selector (hot-swaps WASAPI loopback on change)
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(format!("{}:", i18n::t(lang, Key::LabelCaptureDevice)))
+                                .size(11.8)
+                                .color(TEXT_SECONDARY),
+                        );
+                        let selected_lbl = self
+                            .config
+                            .capture_device
+                            .as_deref()
+                            .unwrap_or_else(|| i18n::t(lang, Key::CaptureDeviceDefault));
+                        let combo = egui::ComboBox::from_id_salt("capture_dev_combo")
+                            .width((ui.available_width() - 8.0).max(140.0))
+                            .selected_text(egui::RichText::new(selected_lbl).size(11.8));
+                        let resp = combo.show_ui(ui, |ui| {
+                            let def_lbl = i18n::t(lang, Key::CaptureDeviceDefault);
+                            if ui
+                                .selectable_label(self.config.capture_device.is_none(), def_lbl)
+                                .clicked()
+                            {
+                                self.config.capture_device = None;
+                                self.config.save();
+                                self.stats.set_capture_device(None);
+                            }
+                            for dev_name in &self.render_devices {
+                                let is_sel =
+                                    self.config.capture_device.as_deref() == Some(dev_name.as_str());
+                                if ui.selectable_label(is_sel, dev_name).clicked() {
+                                    self.config.capture_device = Some(dev_name.clone());
+                                    self.config.save();
+                                    self.stats.set_capture_device(Some(dev_name.clone()));
+                                }
+                            }
+                        });
+                        if resp.response.clicked() {
+                            self.render_devices = audio::list_render_devices();
+                        }
+                    });
+
+                    // Stream gain slider (0%..=150%) + subtle VU meter bar
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "{}: {}%",
+                                i18n::t(lang, Key::LabelGain),
+                                self.config.gain_pct
+                            ))
+                            .size(11.8)
+                            .color(TEXT_SECONDARY),
+                        );
+                        let mut g = self.config.gain_pct;
+                        if ui_style::purple_slider(ui, &mut g, 0, 150, true) {
+                            self.config.gain_pct = g;
+                            self.config.save();
+                            self.stats.gain_pct.store(g as u32, Ordering::Relaxed);
+                        }
+                    });
+
+                    let vu_pct = if connected {
+                        self.stats.audio_level_pct.load(Ordering::Relaxed)
+                    } else {
+                        0
+                    };
+                    let in_silence = connected && self.stats.in_silence_sleep.load(Ordering::Relaxed);
+                    ui_style::vu_meter_bar(
+                        ui,
+                        vu_pct,
+                        in_silence,
+                        i18n::t(lang, Key::SignalSilence),
+                    );
+                    if in_silence {
+                        ui.label(
+                            egui::RichText::new(i18n::t(lang, Key::SignalSilence))
+                                .size(10.5)
+                                .color(TEXT_MUTED),
+                        );
+                    }
+
+                    let mut silence_save = self.config.silence_power_save;
+                    if ui_style::purple_checkbox(
+                        ui,
+                        &mut silence_save,
+                        i18n::t(lang, Key::CheckSilenceSave),
+                    ) {
+                        self.config.silence_power_save = silence_save;
+                        self.config.save();
+                        self.stats
+                            .silence_power_save
+                            .store(silence_save, Ordering::Relaxed);
+                    }
+
+                    let mut start_win = self.start_with_windows;
+                    if ui_style::purple_checkbox(
+                        ui,
+                        &mut start_win,
+                        i18n::t(lang, Key::CheckStartWindows),
+                    ) {
+                        if autostart::set_enabled(start_win) {
+                            self.start_with_windows = start_win;
+                        }
+                    }
                 });
 
                 // 9. CARD 4 — LIVE STATS
@@ -1994,6 +2174,7 @@ impl eframe::App for AudioShareApp {
                         connected,
                     );
                 });
+                }); // end main_scroll
 
                 // 10. FOOTER
                 self.render_footer(ctx, ui);

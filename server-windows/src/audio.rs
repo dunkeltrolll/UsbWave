@@ -5,7 +5,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use rubato::{FastFixedIn, PolynomialDegree, Resampler};
-use wasapi::{Direction, SampleType, ShareMode};
+use wasapi::{DeviceCollection, Direction, SampleType, ShareMode};
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Media::{timeBeginPeriod, timeEndPeriod};
 use windows_sys::Win32::System::Threading::{
@@ -22,6 +22,45 @@ use crate::stats::SharedStats;
 pub struct AudioCaptureHandle {
     stop_flag: Arc<AtomicBool>,
     join_handle: Option<thread::JoinHandle<()>>,
+}
+
+/// Lists friendly names of all active Windows render (output) audio endpoints for WASAPI loopback.
+pub fn list_render_devices() -> Vec<String> {
+    let mut names = Vec::new();
+    let _ = wasapi::initialize_mta();
+    if let Ok(coll) = DeviceCollection::new(&Direction::Render) {
+        if let Ok(count) = coll.get_nbr_devices() {
+            for i in 0..count {
+                if let Ok(dev) = coll.get_device_at_index(i) {
+                    if let Ok(name) = dev.get_friendlyname() {
+                        if !name.is_empty() && !names.contains(&name) {
+                            names.push(name);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    names
+}
+
+fn open_capture_device(preferred_name: Option<&str>) -> Result<wasapi::Device, Box<dyn std::error::Error>> {
+    if let Some(target) = preferred_name {
+        if let Ok(coll) = DeviceCollection::new(&Direction::Render) {
+            if let Ok(count) = coll.get_nbr_devices() {
+                for i in 0..count {
+                    if let Ok(dev) = coll.get_device_at_index(i) {
+                        if let Ok(name) = dev.get_friendlyname() {
+                            if name == target {
+                                return Ok(dev);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(wasapi::get_default_device(&Direction::Render)?)
 }
 
 impl AudioCaptureHandle {
@@ -140,7 +179,15 @@ fn run_wasapi_session(
     stats: &Arc<SharedStats>,
     stop_flag: &Arc<AtomicBool>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let device = wasapi::get_default_device(&Direction::Render)?;
+    let dev_ver = stats.capture_device_version.load(Ordering::Acquire);
+    let preferred = stats
+        .capture_device_name
+        .lock()
+        .ok()
+        .and_then(|g| g.clone());
+    let follow_default = preferred.is_none();
+    let device = open_capture_device(preferred.as_deref())?;
+    let active_device_id = device.get_id().unwrap_or_default();
     let mut audio_client = device.get_iaudioclient()?;
     let mix_format = audio_client.get_mixformat()?;
 
@@ -196,10 +243,32 @@ fn run_wasapi_session(
 
     // Detect if event-driven loopback stops firing events while audio is present
     let mut last_packet_time = Instant::now();
+    let mut last_device_check = Instant::now();
+    let mut last_nonzero_audio = Instant::now();
+    let mut last_keepalive_emit = Instant::now();
+    let mut vu_smooth: f32 = 0.0;
     let mut seq_num: u32 = 0;
     let mut last_cap_emit: Option<Instant> = None;
 
     while !stop_flag.load(Ordering::Relaxed) {
+        // Hot-swap if user changed capture device in GUI
+        if stats.capture_device_version.load(Ordering::Acquire) != dev_ver {
+            diag_log::log_flow_async("[AUDIO] Troca manual de dispositivo de captura — reiniciando WASAPI.".to_string());
+            break;
+        }
+        // Hot-swap if Windows default output device changed (checked once per second, zero audio-path cost)
+        if follow_default && last_device_check.elapsed() >= Duration::from_secs(1) {
+            last_device_check = Instant::now();
+            if let Ok(def) = wasapi::get_default_device(&Direction::Render) {
+                if let Ok(def_id) = def.get_id() {
+                    if !active_device_id.is_empty() && def_id != active_device_id {
+                        diag_log::log_flow_async("[AUDIO] Dispositivo padrão do Windows mudou — hot-swap WASAPI.".to_string());
+                        break;
+                    }
+                }
+            }
+        }
+
         if let Some(ref ev) = event_handle {
             // Short 1 ms timeout with timeBeginPeriod(1) for lowest capture latency
             let _ = ev.wait_for_event(1);
@@ -273,9 +342,45 @@ fn run_wasapi_session(
                 rs_in_r.clear();
             }
 
-            // Emit exact 5 ms packets: [u16 len=972][u32 seq][u64 pc_send_us (filled in network.rs)][960B PCM s16le]
+            // Emit exact 2.5 ms packets: [u16 len][u32 seq][u64 pc_send_us (filled in network.rs)][PCM s16le]
             let samples_per_packet = PACKET_FRAMES * 2;
+            let gain = (stats.gain_pct.load(Ordering::Relaxed).min(150) as f32) / 100.0;
+            let power_save = stats.silence_power_save.load(Ordering::Relaxed);
             while out_stereo_f32.len() >= samples_per_packet {
+                let mut peak: f32 = 0.0;
+                for &s in &out_stereo_f32[..samples_per_packet] {
+                    let a = s.abs();
+                    if a > peak {
+                        peak = a;
+                    }
+                }
+                let scaled_peak = (peak * gain).min(1.0);
+                // Smooth VU meter (fast attack, gentle decay)
+                vu_smooth = if scaled_peak > vu_smooth {
+                    scaled_peak
+                } else {
+                    vu_smooth * 0.88 + scaled_peak * 0.12
+                };
+                stats
+                    .audio_level_pct
+                    .store((vu_smooth * 100.0).round() as u32, Ordering::Relaxed);
+
+                let audible = !is_silent && peak > 0.0003;
+                if audible {
+                    last_nonzero_audio = Instant::now();
+                }
+                let sleeping = power_save && last_nonzero_audio.elapsed() >= Duration::from_secs(3);
+                stats.in_silence_sleep.store(sleeping, Ordering::Relaxed);
+
+                if sleeping && last_keepalive_emit.elapsed() < Duration::from_millis(500) {
+                    out_stereo_f32.drain(..samples_per_packet);
+                    last_cap_emit = None;
+                    continue;
+                }
+                if sleeping {
+                    last_keepalive_emit = Instant::now();
+                }
+
                 let mut pkt = [0u8; PACKET_WIRE_BYTES];
                 pkt[0..2].copy_from_slice(&(PACKET_PAYLOAD_BYTES as u16).to_le_bytes());
                 pkt[2..6].copy_from_slice(&seq_num.to_le_bytes());
@@ -283,7 +388,14 @@ fn run_wasapi_session(
 
                 let pcm_offset = 2 + PACKET_HEADER_BYTES;
                 for (i, &sample) in out_stereo_f32[..samples_per_packet].iter().enumerate() {
-                    let s16 = (sample.clamp(-1.0, 1.0) * 32767.0) as i16;
+                    let g_sample = sample * gain;
+                    // Gentle soft-clip only above 1.0 when gain > 100%
+                    let clamped = if g_sample.abs() > 1.0 {
+                        g_sample.tanh()
+                    } else {
+                        g_sample
+                    };
+                    let s16 = (clamped.clamp(-1.0, 1.0) * 32767.0) as i16;
                     let bytes = s16.to_le_bytes();
                     pkt[pcm_offset + i * 2] = bytes[0];
                     pkt[pcm_offset + i * 2 + 1] = bytes[1];
@@ -325,6 +437,7 @@ fn run_wasapi_session(
             rs_in_l.clear();
             rs_in_r.clear();
             out_stereo_f32.clear();
+            stats.audio_level_pct.store(0, Ordering::Relaxed);
         }
     }
 

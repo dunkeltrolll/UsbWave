@@ -26,6 +26,8 @@ pub enum TrayAction {
 
 pub struct AppTray {
     tray: TrayIcon,
+    icon_idle: Icon,
+    icon_connected: Icon,
     status_item: MenuItem,
     open_item: MenuItem,
     toggle_item: MenuItem,
@@ -40,11 +42,28 @@ pub struct AppTray {
     last_wants_connected: bool,
 }
 
-fn load_tray_icon() -> Option<Icon> {
+fn load_tray_icons() -> Option<(Icon, Icon)> {
     let bytes = include_bytes!("../assets/icon.png");
     let img = image::load_from_memory(bytes).ok()?.into_rgba8();
-    let resized = image::imageops::resize(&img, 32, 32, image::imageops::FilterType::Lanczos3);
-    Icon::from_rgba(resized.into_raw(), 32, 32).ok()
+    let base = image::imageops::resize(&img, 32, 32, image::imageops::FilterType::Lanczos3);
+    let icon_idle = Icon::from_rgba(base.clone().into_raw(), 32, 32).ok()?;
+
+    // Draw a crisp green status dot with dark outline in the bottom-right corner
+    let mut connected = base;
+    let cx = 25.0_f32;
+    let cy = 25.0_f32;
+    for (x, y, px) in connected.enumerate_pixels_mut() {
+        let dx = x as f32 - cx;
+        let dy = y as f32 - cy;
+        let dist = (dx * dx + dy * dy).sqrt();
+        if dist <= 4.6 {
+            px.0 = [34, 197, 94, 255]; // #22C55E green
+        } else if dist <= 6.2 {
+            px.0 = [14, 12, 21, 255]; // dark outline for contrast
+        }
+    }
+    let icon_connected = Icon::from_rgba(connected.into_raw(), 32, 32).ok()?;
+    Some((icon_idle, icon_connected))
 }
 
 pub fn open_logs_folder() {
@@ -115,7 +134,7 @@ pub fn hide_window_win32(hwnd_raw: isize) {
 
 impl AppTray {
     pub fn new(ctx: &egui::Context, lang: Lang) -> Option<Self> {
-        let icon = load_tray_icon()?;
+        let (icon_idle, icon_connected) = load_tray_icons()?;
 
         let status_text = i18n::t(lang, Key::TrayDisconnected);
         let status_item = MenuItem::new(status_text, false, None);
@@ -136,7 +155,7 @@ impl AppTray {
         let tray = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
             .with_tooltip(status_text)
-            .with_icon(icon)
+            .with_icon(icon_idle.clone())
             .with_menu_on_left_click(false)
             .build()
             .ok()?;
@@ -221,6 +240,8 @@ impl AppTray {
 
         Some(Self {
             tray,
+            icon_idle,
+            icon_connected,
             status_item,
             open_item,
             toggle_item,
@@ -277,9 +298,18 @@ impl AppTray {
         {
             return;
         }
+        let prev_connected = self.last_connected;
         self.last_lang = lang;
         self.last_connected = connected;
         self.last_wants_connected = user_wants_connected;
+
+        if connected != prev_connected {
+            let _ = self.tray.set_icon(Some(if connected {
+                self.icon_connected.clone()
+            } else {
+                self.icon_idle.clone()
+            }));
+        }
 
         let status = if connected {
             i18n::t(lang, Key::TrayConnected)
