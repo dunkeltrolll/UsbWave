@@ -53,7 +53,7 @@ pub fn open_logs_folder() {
         .unwrap_or_else(|_| PathBuf::from("."))
         .join("UsbWave");
     let _ = std::fs::create_dir_all(&base);
-    let flow_log = base.join("flow_log.txt");
+    let flow_log = base.join("flow.log");
     let target = if flow_log.exists() { flow_log } else { base };
     let _ = Command::new("explorer.exe")
         .arg(target)

@@ -630,6 +630,15 @@ impl AudioShareApp {
                 };
 
                 let step3_res = (|| -> Result<(), String> {
+                    // If USB mode just toggled RNDIS, wait briefly for ADB to re-enumerate
+                    for _ in 0..8 {
+                        if let Ok(devs) = adb::list_devices(&adb_path) {
+                            if devs.iter().any(|d| d.serial == serial && d.is_ready()) {
+                                break;
+                            }
+                        }
+                        thread::sleep(Duration::from_millis(400));
+                    }
                     if chosen_mode == TransportMode::AdbReverse {
                         log_flow(&format!("[STEP 3] Configurando adb reverse tcp:{port}..."));
                         adb::setup_reverse(&adb_path, &serial, port)?;
